@@ -7,9 +7,14 @@ MCP server for reading World of Warcraft client files via [CASC](https://wowdev.
 | Tool | Description |
 |------|-------------|
 | `casc_open` | Open CASC storage, returns handleId + buildNumber |
-| `casc_find` | Find files by wildcard mask (JS pre-filter, no native iteration) |
+| `casc_find` | Find files by wildcard mask (JS pre-filter, optional branch/readability filters) |
 | `casc_read` | Read file content (text or base64) |
 | `casc_close` | Close storage handle |
+
+Use the WoW root `Data` directory for `casc_open`, for example
+`D:\Program Files\World of Warcraft\Data`. Do not use `_retail_\Data`; the
+`_retail_` directory is the live client/addon folder, not the CASC storage
+root.
 
 ## casc_find — JS Pre-Filter
 
@@ -26,9 +31,65 @@ v1.3.0 replaced native `CascFindFirstFile`/`CascFindNextFile` iteration with JS 
 
 **Performance**: `< 5s` for full 2.1M entry scan. 60s timeout as safety net.
 
+`casc_find` is discovery by default. A listfile match is only a candidate and
+may not be readable in the active client build.
+
+### Branch / Flavor Filtering
+
+Pass one of `branch`, `environment`, `flavor`, `productFlavor`, or
+`clientFlavor` to reduce cross-version candidates. Supported values include:
+`retail`/`mainline`, `ptr`, `classic`, `vanilla`, `tbc`, `wrath`, `cata`, and
+`mists`.
+
+Filtering is conservative: paths with explicit mismatched branch segments are
+skipped, while generic/shared paths remain included.
+
+Example Retail/mainline search:
+
+```json
+{
+  "mask": "interface/addons/blizzard_uiparent/mainline/*.lua",
+  "branch": "retail",
+  "maxResults": 20
+}
+```
+
+### Readability Verification
+
+Set `verify: true` to attempt an open/read check for each returned candidate.
+Returned files are annotated with:
+
+| Field | Description |
+|-------|-------------|
+| `available` | `true` when the active CASC handle can read the candidate |
+| `size` | byte size when readable, otherwise `null` |
+| `verification` | `"readable"` or `"unreadable"` |
+| `verifyError` | error text for unreadable candidates |
+
+Verification is applied only to returned candidates, not to every matching
+listfile row. For API/source cache provenance, use `casc_read` on the exact
+readable path and record the `buildNumber`.
+
+Example:
+
+```json
+{
+  "mask": "interface/addons/blizzard_uiparent/mainline/uiparent.lua",
+  "branch": "mainline",
+  "verify": true,
+  "maxResults": 5
+}
+```
+
 ## casc_open — Build Detection
 
 `casc_open` response includes `buildNumber` (Blizzard's internal build counter). Compare against last known value to detect client changes and invalidate cached CASC data.
+
+Current Retail UI source is commonly under paths such as
+`interface/addons/blizzard_*/mainline/*` or
+`interface/addons/blizzard_*/shared/*`. Older `Interface/FrameXML/*.lua`
+listfile hits can be stale for the current build; treat them as candidates
+until `casc_read` succeeds.
 
 ## Timeouts
 
@@ -55,7 +116,7 @@ npm install
 - First `casc_find` without `listfilePath` → downloads `community-listfile.csv` to server directory
 - Subsequent calls → uses local cache
 - Cache older than 1 day → auto re-downloads
-- Failed download → falls back to stale cache (if exists), otherwise returns numeric FileDataIds
+- Failed download → falls back to stale cache (if exists), otherwise `casc_find` reports that no listfile is available
 
 **Manual override**: Pass `listfilePath` in `casc_find` to use a custom listfile instead.
 
@@ -87,4 +148,4 @@ npm install
 
 ## Version
 
-1.3.0 — JS pre-filter casc_find (2-5s vs 3min), 60s timeout, buildNumber in casc_open response.
+1.3.0 — JS pre-filter casc_find (2-5s vs 3min), 60s timeout, buildNumber in casc_open response, optional branch filtering and readable-candidate verification.

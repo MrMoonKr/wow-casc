@@ -23,6 +23,45 @@ const MAX_BIN_BYTES   = 500 * 1024;   // 500KB binary truncation threshold
 const LISTFILE_URL    = 'https://github.com/wowdev/wow-listfile/releases/latest/download/community-listfile.csv';
 const LISTFILE_CACHE  = join(__dirname, 'community-listfile.csv');
 const LISTFILE_MAX_AGE_MS = 24 * 60 * 60 * 1000; // 1 day
+const BRANCH_INPUT_FIELDS = ['branch', 'environment', 'flavor', 'productFlavor', 'clientFlavor'];
+const BRANCH_ALIASES = new Map([
+  ['retail', 'mainline'],
+  ['mainline', 'mainline'],
+  ['live', 'mainline'],
+  ['wow', 'mainline'],
+  ['ptr', 'ptr'],
+  ['retail_ptr', 'ptr'],
+  ['wowt', 'ptr'],
+  ['beta', 'ptr'],
+  ['classic', 'classic'],
+  ['wow_classic', 'classic'],
+  ['vanilla', 'vanilla'],
+  ['era', 'vanilla'],
+  ['classic_era', 'vanilla'],
+  ['classicera', 'vanilla'],
+  ['wow_classic_era', 'vanilla'],
+  ['tbc', 'tbc'],
+  ['bc', 'tbc'],
+  ['bcc', 'tbc'],
+  ['burning_crusade', 'tbc'],
+  ['wrath', 'wrath'],
+  ['wotlk', 'wrath'],
+  ['cata', 'cata'],
+  ['cataclysm', 'cata'],
+  ['mists', 'mists'],
+  ['mop', 'mists']
+]);
+const BRANCH_ALLOWED_SEGMENTS = {
+  mainline: new Set(['mainline']),
+  ptr: new Set(['ptr', 'mainline']),
+  classic: new Set(['classic', 'vanilla', 'tbc', 'wrath', 'cata', 'mists']),
+  vanilla: new Set(['classic', 'vanilla']),
+  tbc: new Set(['classic', 'tbc']),
+  wrath: new Set(['classic', 'wrath']),
+  cata: new Set(['classic', 'cata']),
+  mists: new Set(['classic', 'mists'])
+};
+const SHARED_BRANCH_SEGMENT = 'shared';
 
 // Map<handleId, { storage, timer }>
 const handles = new Map();
@@ -68,6 +107,95 @@ function _limit_response(buf, isText) {
 function _wildcard_to_regex(mask) {
   const escaped = mask.replace(/[.+^${}()|[\]\\]/g, '\\$&');
   return new RegExp('^' + escaped.replace(/\*/g, '.*').replace(/\?/g, '.') + '$', 'i');
+}
+
+function _branch_token(value) {
+  return String(value || '').trim().toLowerCase()
+    .replace(/^_+|_+$/g, '')
+    .replace(/[\s-]+/g, '_');
+}
+
+function _normalize_branch(value) {
+  return BRANCH_ALIASES.get(_branch_token(value)) || null;
+}
+
+function _normalize_branch_segment(segment) {
+  const token = _branch_token(segment);
+  if (token === SHARED_BRANCH_SEGMENT) return SHARED_BRANCH_SEGMENT;
+  return BRANCH_ALIASES.get(token) || null;
+}
+
+function _supported_branches() {
+  return 'retail/mainline, ptr, classic, vanilla, tbc, wrath, cata, mists';
+}
+
+function _resolve_branch_filter(args) {
+  const provided = BRANCH_INPUT_FIELDS
+    .map(field => ({ field, value: args[field] }))
+    .filter(({ value }) => value !== undefined && value !== null && String(value).trim() !== '');
+
+  if (provided.length === 0) return null;
+
+  const resolved = provided.map(({ field, value }) => {
+    const branch = _normalize_branch(value);
+    if (!branch) {
+      throw new Error(
+        `Unsupported ${field} value "${value}". Supported branch filters: ${_supported_branches()}.`
+      );
+    }
+    return { field, value: String(value), branch };
+  });
+
+  const branches = [...new Set(resolved.map(item => item.branch))];
+  if (branches.length > 1) {
+    const details = resolved.map(item => `${item.field}=${item.value} -> ${item.branch}`).join(', ');
+    throw new Error(`Conflicting branch filters: ${details}. Provide one client branch/flavor.`);
+  }
+
+  const branch = branches[0];
+  return {
+    branch,
+    inputs: resolved.map(({ field, value }) => ({ field, value })),
+    acceptedSegments: [...BRANCH_ALLOWED_SEGMENTS[branch], SHARED_BRANCH_SEGMENT],
+    genericPathsIncluded: true
+  };
+}
+
+function _branch_segments_for_path(fileName) {
+  return fileName
+    .replace(/\\/g, '/')
+    .split('/')
+    .map(_normalize_branch_segment)
+    .filter(Boolean);
+}
+
+function _matches_branch_filter(fileName, branchFilter) {
+  if (!branchFilter) return true;
+  const explicitSegments = _branch_segments_for_path(fileName)
+    .filter(segment => segment !== SHARED_BRANCH_SEGMENT);
+  if (explicitSegments.length === 0) return true;
+  const allowed = BRANCH_ALLOWED_SEGMENTS[branchFilter.branch];
+  return explicitSegments.every(segment => allowed.has(segment));
+}
+
+async function _verify_file_readable(storage, fileName) {
+  let file;
+  try {
+    file = storage.openFile(fileName);
+    const buf = await _with_timeout(
+      new Promise((resolve, reject) => {
+        try { resolve(file.readAll()); } catch (e) { reject(e); }
+      }),
+      READ_TIMEOUT_MS
+    );
+    return { available: true, size: buf.length, verification: 'readable' };
+  } catch (e) {
+    return { available: false, size: null, verification: 'unreadable', verifyError: e.message };
+  } finally {
+    if (file) {
+      try { file.close(); } catch (_) {}
+    }
+  }
 }
 
 // Listfile auto-download (lazy, cached). Follows wow.tools.local pattern:
@@ -171,7 +299,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
       name: 'casc_open',
       description:
         'Open WoW CASC storage. Returns handleId for subsequent calls. ' +
-        'storagePath = WoW Data directory, e.g. "D:\\Program Files\\World of Warcraft\\_retail_\\Data". ' +
+        'storagePath = WoW root Data directory, e.g. "D:\\Program Files\\World of Warcraft\\Data" (not "_retail_\\Data"). ' +
         'Community listfile auto-downloaded on first casc_find (no manual setup needed). ' +
         'Call casc_close when done, or handle auto-expires after 10 minutes.',
       inputSchema: {
@@ -198,14 +326,23 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
         'Find files by wildcard mask. Uses JS pre-filter on community listfile (no native CASC iteration — fast). ' +
         'Community listfile auto-downloaded by default (from wowdev/wow-listfile) — no listfilePath needed. ' +
         'Returns files array + pagination metadata (returned, has_more, total_count). ' +
-        'Note: size/available fields are null (listfile-only results). Use casc_read for exact file details.',
+        'Default results are listfile candidates only: size/available are null. ' +
+        'Use branch/flavor filters (retail/mainline, ptr, classic, vanilla, tbc, wrath, cata, mists) to reduce cross-version candidates. ' +
+        'Set verify=true to annotate returned candidates with readable/available status from the active CASC handle. ' +
+        'Use casc_read on the exact readable path for file content and strong verification.',
       inputSchema: {
         type: 'object',
         properties: {
           handleId:     { type: 'string', description: 'Handle ID from casc_open (required for listfile resolution + TTL refresh).' },
-          mask:         { type: 'string', description: 'Wildcard mask, e.g. "*.lua" or "Interface/FrameXML/*.lua". Case-insensitive.' },
+          mask:         { type: 'string', description: 'Wildcard mask, e.g. "*.lua" or "interface/addons/blizzard_uiparent/mainline/*.lua". Case-insensitive.' },
           listfilePath: { type: 'string', description: 'Optional path to community-listfile.csv for human-readable names.' },
-          maxResults:   { type: 'number', description: 'Max results (default 200, max 1000).' }
+          maxResults:   { type: 'number', description: 'Max results (default 200, max 1000).' },
+          branch:       { type: 'string', description: `Optional client branch filter. Supported: ${_supported_branches()}.` },
+          environment:  { type: 'string', description: `Optional alias for branch. Supported: ${_supported_branches()}.` },
+          flavor:       { type: 'string', description: 'Optional alias for branch/product flavor, e.g. "retail", "mainline", "classic", "wrath".' },
+          productFlavor:{ type: 'string', description: 'Optional alias for branch/product flavor.' },
+          clientFlavor: { type: 'string', description: 'Optional alias for branch/client flavor.' },
+          verify:       { type: 'boolean', description: 'When true, attempts to open/read each returned candidate and annotates available, size, and verification fields. Default false.' }
         },
         required: ['handleId', 'mask']
       },
@@ -222,12 +359,12 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
       description:
         'Read file from CASC storage by path. Text files (no null bytes) returned as UTF-8 string; ' +
         'binary files returned as base64. Large files are truncated: text >100KB, binary >500KB. ' +
-        'If truncated, response includes fullSize and hint to re-read with byte range via casc_read_range.',
+        'If truncated, response includes fullSize and hint to narrow the lookup before re-reading.',
       inputSchema: {
         type: 'object',
         properties: {
           handleId: { type: 'string', description: 'Handle ID from casc_open.' },
-          filePath: { type: 'string', description: 'CASC file path, e.g. "Interface/FrameXML/UIParent.lua". Use casc_find to discover paths.' }
+          filePath: { type: 'string', description: 'CASC file path, e.g. "interface/addons/blizzard_uiparent/mainline/uiparent.lua". Use casc_find to discover candidates, then read the exact path.' }
         },
         required: ['handleId', 'filePath']
       },
@@ -325,8 +462,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
         const max = Math.min(args.maxResults || 200, 1000);
         const regex = _wildcard_to_regex(args.mask);
+        const branchFilter = _resolve_branch_filter(args);
+        const verify = args.verify === true;
+        const storage = entry.storage;
         const results = [];
         let totalCount = 0;
+        let listfileMatchCount = 0;
+        let branchSkipped = 0;
 
         const rl = createInterface({
           input: createReadStream(listfilePath, 'utf8'),
@@ -338,6 +480,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           if (semiIdx === -1) continue;
           const fileName = line.slice(semiIdx + 1);
           if (regex.test(fileName)) {
+            listfileMatchCount++;
+            if (!_matches_branch_filter(fileName, branchFilter)) {
+              branchSkipped++;
+              continue;
+            }
             totalCount++;
             if (results.length < max) {
               const fileDataId = parseInt(line.slice(0, semiIdx), 10) || 0;
@@ -352,6 +499,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           }
         }
 
+        if (verify) {
+          for (const result of results) {
+            Object.assign(result, await _verify_file_readable(storage, result.name));
+          }
+        }
+
         const hasMore = totalCount > max;
         return {
           content: [{ type: 'text', text: JSON.stringify({
@@ -360,6 +513,26 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             has_more: hasMore,
             listfile: listfileMeta,
             method: 'js-pre-filter',
+            listfile_matches: listfileMatchCount,
+            ...(branchFilter && {
+              branchFilter: {
+                branch: branchFilter.branch,
+                inputs: branchFilter.inputs,
+                acceptedSegments: branchFilter.acceptedSegments,
+                genericPathsIncluded: branchFilter.genericPathsIncluded,
+                skipped: branchSkipped
+              }
+            }),
+            verification: verify
+              ? {
+                  requested: true,
+                  checked: results.length,
+                  note: 'Readable check applied only to returned candidates. Use casc_read on the exact path for content and source citation.'
+                }
+              : {
+                  requested: false,
+                  note: 'Results are listfile candidates only. Use verify=true or casc_read before treating a path as readable.'
+                },
             ...(hasMore && {
               hint: `${totalCount - max} more files match. Narrow your mask or increase maxResults (max 1000).`
             }),
@@ -384,7 +557,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       } catch (e) {
         throw new Error(
           `Cannot open file: ${args.filePath}. ` +
-          `File may not exist in CASC storage. Use casc_find to verify the path. Error: ${e.message}`
+          `File may not exist in this CASC build. casc_find returns listfile candidates only; use branch/flavor filters or verify=true to narrow candidates, then read the exact path. Error: ${e.message}`
         );
       }
 

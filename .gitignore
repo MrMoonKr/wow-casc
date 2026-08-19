@@ -1,3 +1,6 @@
 node_modules/
 *.log
 community-listfile.csv
+community-listfile.csv.tmp
+.tmp/
+coverage/

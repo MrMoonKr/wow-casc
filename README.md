@@ -1,132 +1,40 @@
-# wow-casc-mcp-server
+# wow-casc
 
-MCP server for reading World of Warcraft client files via [CASC](https://wowdev.wiki/CASC) storage.
+`wow-casc` reads, searches, verifies, and extracts files from a local World of Warcraft CASC installation. One shared CASC core powers three entry points:
 
-## Tools
+- the CLI, for Codex, Claude Code, and other agents with a Shell;
+- the repository Agent Skill, which guides correct CLI use;
+- the MCP adapter, for hosts without a Shell, fine-grained authorization, or existing MCP callers.
 
-| Tool | Description |
-|------|-------------|
-| `casc_open` | Open CASC storage, returns handleId + buildNumber |
-| `casc_find` | Find files by wildcard mask (JS pre-filter, optional branch/readability filters) |
-| `casc_read` | Read file content (text or base64) |
-| `casc_close` | Close storage handle |
+The MCP adapter retains the compatible `casc_open`, `casc_find`, `casc_read`, and `casc_close` tools. The CLI and MCP do not call each other.
 
-Use the WoW root `Data` directory for `casc_open`, for example
-`D:\Program Files\World of Warcraft\Data`. Do not use `_retail_\Data`; the
-`_retail_` directory is the live client/addon folder, not the CASC storage
-root.
+## CLI quick start
 
-## casc_find — JS Pre-Filter
+Run the CLI from the repository root:
 
-v1.3.0 replaced native `CascFindFirstFile`/`CascFindNextFile` iteration with JS readline streaming. The community listfile (2.1M entries, 139MB) is filtered line-by-line via regex in ~2-5 seconds. Native iteration previously took 3+ minutes.
-
-| Field | Description |
-|-------|-------------|
-| `method` | `"js-pre-filter"` — confirms JS path |
-| `_source` | `"listfile"` — data from CSV, not CASC index |
-| `size` | `null` — use `casc_read` for file details |
-| `available` | `null` — use `casc_read` for file details |
-
-**Mask matching**: case-insensitive, `*` matches any characters, `?` matches single character.
-
-**Performance**: `< 5s` for full 2.1M entry scan. 60s timeout as safety net.
-
-`casc_find` is discovery by default. A listfile match is only a candidate and
-may not be readable in the active client build.
-
-### Branch / Flavor Filtering
-
-Pass one of `branch`, `environment`, `flavor`, `productFlavor`, or
-`clientFlavor` to reduce cross-version candidates. Supported values include:
-`retail`/`mainline`, `ptr`, `classic`, `vanilla`, `tbc`, `wrath`, `cata`, and
-`mists`.
-
-Filtering is conservative: paths with explicit mismatched branch segments are
-skipped, while generic/shared paths remain included.
-
-Example Retail/mainline search:
-
-```json
-{
-  "mask": "interface/addons/blizzard_uiparent/mainline/*.lua",
-  "branch": "retail",
-  "maxResults": 20
-}
+```powershell
+node scripts/wow-casc.js info `
+  --storage '<WoW>\Data' `
+  --json
 ```
 
-### Readability Verification
+After installing dependencies, npm can also expose the local `wow-casc` bin through normal npm workflows. This repository is not published as an npm package.
 
-Set `verify: true` to attempt an open/read check for each returned candidate.
-Returned files are annotated with:
+## Agent Skill
 
-| Field | Description |
-|-------|-------------|
-| `available` | `true` when the active CASC handle can read the candidate |
-| `size` | byte size when readable, otherwise `null` |
-| `verification` | `"readable"` or `"unreadable"` |
-| `verifyError` | error text for unreadable candidates |
+The root [`SKILL.md`](SKILL.md) teaches an agent to prefer exact `read` operations, use narrow verified searches when paths are unknown, write binary data directly to files, and use `extract` for batches. It intentionally links here for detailed parameters instead of duplicating the CLI reference.
 
-Verification is applied only to returned candidates, not to every matching
-listfile row. For API/source cache provenance, use `casc_read` on the exact
-readable path and record the `buildNumber`.
+Skill discovery depends on the host. A Shell-capable host should use the CLI. Fall back to the `wow-casc` MCP server only when the current host has no Shell and exposes that MCP integration.
 
-Example:
+## MCP compatibility entry point
 
-```json
-{
-  "mask": "interface/addons/blizzard_uiparent/mainline/uiparent.lua",
-  "branch": "mainline",
-  "verify": true,
-  "maxResults": 5
-}
+Start the stdio server with:
+
+```powershell
+node index.js
 ```
 
-## casc_open — Build Detection
-
-`casc_open` response includes `buildNumber` (Blizzard's internal build counter). Compare against last known value to detect client changes and invalidate cached CASC data.
-
-Current Retail UI source is commonly under paths such as
-`interface/addons/blizzard_*/mainline/*` or
-`interface/addons/blizzard_*/shared/*`. Older `Interface/FrameXML/*.lua`
-listfile hits can be stale for the current build; treat them as candidates
-until `casc_read` succeeds.
-
-## Timeouts
-
-| Operation | Timeout |
-|-----------|---------|
-| `casc_open` | 30s |
-| `casc_find` | 60s |
-| `casc_read` | 30s |
-| Listfile download | 30s |
-
-## Setup
-
-```bash
-npm install
-```
-
-### Community Listfile
-
-`casc_find` auto-downloads the latest community listfile on first use — **no manual setup needed**.
-
-**Source**: [wowdev/wow-listfile](https://github.com/wowdev/wow-listfile/releases) — the canonical community listfile, same source used by [wow.tools.local](https://github.com/Marlamin/wow.tools.local).
-
-**How it works**:
-- First `casc_find` without `listfilePath` → downloads `community-listfile.csv` to server directory
-- Subsequent calls → uses local cache
-- Cache older than 1 day → auto re-downloads
-- Failed download → falls back to stale cache (if exists), otherwise `casc_find` reports that no listfile is available
-
-**Manual override**: Pass `listfilePath` in `casc_find` to use a custom listfile instead.
-
-**Format**: CSV with `FileDataID;filename` lines:
-```
-1;interface/cinematics/logo_800.avi
-53183;sound/music/citymusic/darnassus/darnassus intro.mp3
-```
-
-### MCP Config
+Example MCP configuration:
 
 ```json
 {
@@ -134,18 +42,126 @@ npm install
     "wow-casc": {
       "type": "stdio",
       "command": "node",
-      "args": ["path/to/mcp-casc/index.js"]
+      "args": ["X:\\Tools\\wow-casc\\index.js"]
     }
   }
 }
 ```
 
-### Requirements
+MCP server metadata is `wow-casc` version `1.4.0`. Handles expire after 10 minutes and should still be closed explicitly with `casc_close`.
 
-- Node.js 18+
-- World of Warcraft installation (retail)
-- `@jamiephan/casclib` and `@modelcontextprotocol/sdk` (installed via npm)
+## Commands
+
+### info
+
+```powershell
+node scripts/wow-casc.js info `
+  --storage '<WoW>\Data' `
+  --json
+```
+
+Returns `codeName`, `buildNumber`, `localFileCount`, and the normalized storage path.
+
+### find
+
+```powershell
+node scripts/wow-casc.js find `
+  --storage '<WoW>\Data' `
+  --mask 'interface/addons/blizzard_*/mainline/*.lua' `
+  --branch retail `
+  --verify `
+  --max-results 20 `
+  --json
+```
+
+Wildcards are case-insensitive: `*` matches any characters and `?` matches one character. Branch values include `retail`/`mainline`, `ptr`, `classic`, `vanilla`, `tbc`, `wrath`, `cata`, and `mists`. `--environment`, `--flavor`, `--product-flavor`, and `--client-flavor` are accepted aliases for the branch input. Use `--listfile <file>` to override the cached community listfile.
+
+The default result limit is 200 and the maximum is 1000. Output includes the active build, candidate and returned counts, pagination metadata, verification state, and listfile source.
+
+### read
+
+Text files can be returned directly:
+
+```powershell
+node scripts/wow-casc.js read `
+  --storage '<WoW>\Data' `
+  --path 'interface/addons/blizzard_uiparent/mainline/uiparent.lua' `
+  --json
+```
+
+Binary files must be written to disk:
+
+```powershell
+node scripts/wow-casc.js read `
+  --storage '<WoW>\Data' `
+  --path 'interface/tooltips/chatbubble.blp' `
+  --output '.\ChatBubble.blp' `
+  --json
+```
+
+Existing files are protected unless `--force` is supplied. The JSON result includes the build, CASC path, output path, byte size, encoding, and SHA-256.
+
+### extract
+
+```powershell
+node scripts/wow-casc.js extract `
+  --storage '<WoW>\Data' `
+  --manifest '.\paths.txt' `
+  --output-dir '.\extracted' `
+  --json
+```
+
+Repeat `--path` for explicit paths, or provide a manifest with one CASC path per line. Blank lines and lines beginning with `#` are ignored. CASC-relative directories are preserved. Absolute paths, `..`, drive-qualified paths, and other output-directory escapes are rejected. All files are reported; any failure produces a nonzero exit code. Existing outputs require `--force`.
+
+## Listfile candidates versus current-build files
+
+The community listfile contains names collected across products and versions. A listfile match is only a candidate. It does not prove that the active client build contains or can read the path.
+
+Use `find --verify` to test returned candidates, or use an exact `read` as the stronger proof. Verification applies only to returned candidates, not every matching listfile row. The listfile is cached for one day; a failed refresh falls back to an older cache when available, and downloaded size is validated before replacement.
+
+## buildNumber
+
+Every evidence record should include `buildNumber`. Blizzard can move, replace, or remove CASC resources between client builds, so a path or hash without its build is incomplete provenance.
+
+## Binary output
+
+The CLI writes original binary bytes directly to `--output` and does not inherit MCP's transport limits. It never prints a large binary as base64 by default. The compatibility MCP adapter continues to return binary as base64 and retains the existing 100 KB text and 500 KB binary response truncation behavior.
+
+## Installation and dependencies
+
+Requirements:
+
+- Node.js 18 or newer;
+- a local World of Warcraft installation;
+- dependencies installed from the lockfile.
+
+Install explicitly when needed:
+
+```powershell
+npm ci
+```
+
+The CLI and Skill never run dependency installation automatically. Use the WoW root `Data` directory, such as `<WoW>\Data`; do not use `_retail_\Data`.
+
+## Tests
+
+Offline unit and protocol tests do not require WoW:
+
+```powershell
+npm test
+```
+
+Run real-client tests with an environment-scoped storage path:
+
+```powershell
+$env:WOW_CASC_DATA = '<WoW>\Data'
+npm run test:live
+```
+
+Maintainers can additionally set `WOW_CASC_BASELINE_BLP` to a pre-refactor `ChatBubble.blp` artifact from the same build. The live test then compares its byte length and SHA-256 with both the CLI and MCP results without hard-coding either value.
 
 ## Version
 
-1.3.0 — JS pre-filter casc_find (2-5s vs 3min), 60s timeout, buildNumber in casc_open response, optional branch filtering and readable-candidate verification.
+Version `1.4.0` adds the CLI and Agent Skill, extracts the shared CASC core, preserves the four MCP tools, supports direct binary output and batch extraction, and renames the project to `wow-casc`.
+
+This repository currently has no `LICENSE` file.

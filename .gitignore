@@ -1,6 +1,5 @@
+# Rust build output
+/target/
+# Local v1 and downloaded listfile artifacts
 node_modules/
-*.log
 community-listfile.csv
-community-listfile.csv.tmp
-.tmp/
-coverage/

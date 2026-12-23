@@ -75,7 +75,7 @@ are allowed.
 
 ## D3: Use official CascLib after the native `cascette-rs` layout mismatch
 
-- **Status:** Accepted; CascLib build proof and vendor notice pending
+- **Status:** Accepted; full build/test proof pending
 - **Date:** 2026-12-24
 
 ### Context
@@ -141,11 +141,14 @@ unbounded background process is undesirable for isolation and cleanup.
 
 ### Decision
 
-Support a local daemon that exits after 5 minutes without requests. Provide
-`--no-daemon` for callers that must bypass it, plus status and stop commands so
-users can inspect and terminate it explicitly. Default CLI behavior uses the
-daemon when beneficial. The MCP server runs its own stdio session with
-handle-scoped storage and a 10-minute handle TTL.
+Use a current-user local daemon over a user-scoped IPC endpoint (Windows named
+pipe or Unix domain socket) that exits after 5 minutes without requests.
+Provide `--no-daemon` for callers that bypass it, plus `daemon status` and
+`daemon stop` so users can inspect and terminate it explicitly. IPC frames,
+requests, and startup are bounded; peer identity/permissions and stale endpoint
+recovery are checked before serving. Default CLI behavior uses the daemon when
+beneficial. The MCP server runs its own stdio session with handle-scoped
+storage and a 10-minute handle TTL; it does not use the CLI daemon.
 
 ### Alternatives considered
 
@@ -153,15 +156,20 @@ handle-scoped storage and a 10-minute handle TTL.
   and listfile/index work would repeat for every command.
 - **Run a daemon with no idle shutdown.** Rejected: leaves resident processes
   and file handles behind after use.
+- **Use an unauthenticated localhost TCP port.** Rejected: any local principal
+  could query or stop the daemon and precreate the endpoint.
 - **Require the daemon for every operation.** Rejected: breaks single-command
   portability and makes failures harder to isolate; `--no-daemon` remains a
   first-class path.
 
 ### Consequences
 
-- Daemon lifecycle needs concurrency, stale-process, and stop/status tests.
+- Daemon lifecycle needs concurrency, stale-process, disconnect-isolation, and
+  stop/status tests.
 - Idle shutdown is part of the public behavior, not an implementation detail.
-- Exact daemon management syntax is documented from the built binary help.
+- Unix runtime hardening is source/tests-reviewed where Unix hosts are
+  unavailable; hosted/local runtime execution status is recorded in
+  [VALIDATION](VALIDATION.md).
 
 ## D5: Treat listfile matches as candidates and make availability checks explicit
 
@@ -179,25 +187,35 @@ also wastes time.
 
 Load the listfile lazily, only when a path-name lookup needs it. Return
 listfile matches as candidates by default. Branch/product/locale filters narrow
-candidates conservatively. `verify` and `--only-available` check readability
-against the active build for returned candidates and report that decision
-explicitly. An exact read remains the strongest content/provenance check.
-Support an explicit listfile override, a cached community listfile, and offline
-use of the cache.
+candidates conservatively. Keep the availability checks distinct:
+
+- CLI `find --verify`/`--only-available` perform a metadata open/size check
+  without content decompression and label verification `metadata`.
+- Standalone `verify` performs a content read and reports `readable`.
+- MCP `casc_find` with `verify: true` performs content-read verification with
+  legacy readable/unreadable labels.
+
+An exact read remains the strongest content/provenance check. Support an
+explicit listfile override, a local/cached community listfile (auto-fetched and
+cached when missing in normal online mode), and offline use of the cache.
 
 ### Alternatives considered
 
 - **Return only files openable in the current build by default.** Rejected:
   hides cross-version candidates and changes the compatible `casc_find`
   semantics.
+- **Treat CLI metadata verification as content readability.** Rejected: opening
+  metadata does not prove payload bytes are locally readable, especially for
+  incomplete `wowf` files.
 - **Download or parse the listfile eagerly on every open.** Rejected: adds
   latency and network dependence to commands that do not need it.
 
 ### Consequences
 
-- Find output must carry enough metadata to distinguish candidates from
-  verified-readable files.
-- Offline behavior depends on cache validity and explicit listfile input.
+- Find/verify output must state the verification method and distinguish
+  metadata availability from content reads.
+- Offline behavior depends on cache validity and explicit listfile input; first
+  use with a missing listfile incurs network download work.
 
 ## D6: Include product, branch, locale, and FileDataID selection in the public CLI model
 
@@ -242,22 +260,30 @@ decoded forms for textures and database tables.
 
 ### Decision
 
-`read` and `extract` write original bytes unchanged. Provide BLP-to-PNG,
-DB2-to-JSON, and DBD schema support as explicit codec operations, with their own
-outputs. JSON metadata includes size and SHA-256 for extracted raw bytes. DB2
-conversion uses a DBD definition when named fields are required.
+`read` and `extract` write original bytes unchanged. Provide explicit codec
+operations with their own outputs: `blp`/`read --convert png` decodes BLP2
+direct paletted/BGRA/DXT1/DXT3/DXT5 textures to PNG; `db2` decodes WDC4/WDC5
+tables to JSON using a named DBD schema (optional exact `Field=Value` filters,
+ANDed, and a row limit). Unsupported BLP/DB2 variants and missing schemas fail
+rather than producing guessed output. When a local DB2 is incomplete (for
+example some `wowf` tables), expose `complete: false` and a warning and return
+only accessible records; never recover keys or bypass inaccessible sections.
 
 ### Alternatives considered
 
 - **Auto-decode binary formats during read.** Rejected: loses byte fidelity and
   surprises callers expecting the CASC payload.
+- **Decode DB2 without a named schema.** Rejected: field names/types would be
+  guessed and unreliable across builds.
 - **Shell out to external converters.** Rejected: breaks the single-binary
   offline model.
 
 ### Consequences
 
-- Codec correctness and unsupported format errors need dedicated validation.
-- DBD lookup and cache behavior are public and must work offline.
+- Codec correctness, malformed-input bounds, and unsupported-format errors need
+  dedicated validation.
+- Incomplete local payloads must be reported honestly; partial decodes are not
+  evidence of complete data or key recovery.
 
 ## D8: Make cache and offline behavior explicit
 
@@ -272,11 +298,14 @@ must not silently corrupt a working cache.
 
 ### Decision
 
-Cache reusable inputs under a portable cache location with an explicit
-override. Support offline operation that performs no network requests and uses
-only explicit inputs or cached data. Validate downloads before replacing a
-usable cache and fall back to an existing cache when refresh fails. Provide a
-cache inspection/clearing surface and document it from the built help.
+Support offline operation (`--offline`) that performs no network requests and
+uses only explicit inputs or bounded cached data. Listfile auto-download happens
+only in normal online mode when no explicit/local listfile exists; explicit
+nonexistent `--listfile` paths error. DBD schemas use a bounded cache selected
+by `--dbd-cache-dir`. Downloads are streamed/validated before replacing a
+usable cache, and failed refreshes keep an older usable entry. There is no
+standalone cache command; cache location is controlled by public inputs and
+`--dbd-cache-dir`.
 
 ### Alternatives considered
 
@@ -284,11 +313,15 @@ cache inspection/clearing surface and document it from the built help.
   slower for repeat calls.
 - **Write untrusted partial downloads directly over the cache.** Rejected:
   corrupts a working offline baseline.
+- **Expose a separate cache-clearing CLI.** Rejected: unnecessary surface for
+  v2; users can manage the documented cache directory and offline inputs.
 
 ### Consequences
 
 - Cache state is part of error reporting and testing.
-- Validation must include offline commands and refresh-failure fallback.
+- Validation must include offline failure/success and refresh-failure fallback;
+  benchmark runs using an existing listfile must not be conflated with
+  first-use download cost.
 
 ## D9: Validate with recorded command evidence and label the supplied baseline
 

@@ -11,7 +11,7 @@ distributed binary and points to the retained license texts under
 - **Location:** `vendor/CascLib/`
 - **Upstream:** <https://github.com/ladislav-zezula/CascLib>
 - **Pinned commit:** `52f2edcfad3bf8ba5d88154ae6a1b79348fbe779`
-- **Provenance:** 82 vendored files were verified byte-for-byte against this
+- **Provenance:** 83 vendored files were verified byte-for-byte against this
   clean official checkout; no local source patches are recorded.
 - **License:** MIT — full text retained in
   [CascLib-MIT.txt](licenses/CascLib-MIT.txt) and at

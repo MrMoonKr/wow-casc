@@ -1,6 +1,6 @@
 ---
 name: wow-casc
-description: Read, search, verify, extract, and decode files from a local World of Warcraft CASC installation using the single-binary wow-casc CLI or its built-in stdio MCP server. Use for Blizzard UI source, BLP textures, DB2/DBD data, FileDataIDs, CASC paths, branch/product/locale selection, or current client build verification. Do not use for ordinary files under the live AddOns directory.
+description: Read, search, verify, extract, and decode files from a local World of Warcraft CASC installation using the single-binary wow-casc CLI or its built-in stdio MCP server. Use for Blizzard UI source, BLP textures, DB2/DBD data, FileDataIDs, CASC paths, product/branch/locale selection, or current client build verification. Do not use for ordinary files under the live AddOns directory.
 ---
 
 # Use wow-casc
@@ -11,52 +11,103 @@ hard-code a machine-specific absolute path and do not use the retired Node
 entry points.
 
 A storage path is the WoW **`Data` root**, for example `<WoW>/Data` (on Windows
-`<WoW>\Data`). Do not pass `_retail_\Data` or the live `AddOns` directory.
-
-> **Pre-release note:** command spellings are reconciled against the built
-> binary's `--help` before release.
+`<WoW>\Data`). Do not pass `_retail_\Data`, `_retail_`, or the live `AddOns`
+directory.
 
 ## Workflow
 
 1. **Identify the client context** when the installation has multiple products
-   or branches: run `wow-casc products --storage '<WoW>/Data' --json`, then set
-   `--product`, `--branch`, and `--locale`. Legacy aliases and the
-   `forever`/`wowf` branch pairing are accepted; do not guess a branch when
-   results matter.
+   or branches: run `wow-casc products --storage '<WoW>/Data' --json`, then pass
+   `--product`, `--branch`, and `--locale` as needed. Branch aliases include
+   `retail`/`mainline`, `ptr`, `classic`, `vanilla`, `tbc`, `wrath`, `cata`,
+   `mists`, and `forever`/`wowf`/`camelot` (normalized to `forever`). When
+   `--product` is omitted it is inferred from the branch (`forever` → `wowf`,
+   `ptr` → `wowt`, `vanilla` → `wow_classic_era`, other Classic branches →
+   `wow_classic`, otherwise `wow`). Contradictory explicit product/branch pairs
+   are rejected; choose a consistent pair.
 2. **Prefer an exact read** when the CASC path or FileDataID is known:
    `wow-casc read --storage '<WoW>/Data' --path '<casc-path>' --json` or
    `--fdid <id>`. Record `buildNumber`, product, branch, locale, and hash with
    any artifact used as evidence.
 3. **Write binary output directly to a file.** Use `--output <file>` for BLP,
-   PNG, audio, DB2, or other binary assets; never ask for base64 in model
-   context. Existing files need `--force` before overwrite.
+   PNG, DB2, audio, or other binary data; never request base64 in model
+   context. Existing files require `--force` before overwrite. For long text
+   files, slice lines with `--start-line` and `--end-line` (1-based, inclusive)
+   instead of dumping the whole file.
 4. **Use `find` only when the path is unknown.** Listfile loading is lazy.
-   Specify a likely branch and a small `--max-results`. Treat every match as a
-   **candidate** until proved readable with `--only-available`, `--verify`, or
-   an exact `read`/`verify`. `--only-available` returns only readable files;
-   `--verify` annotates returned candidates.
-5. **Use `grep` for text search** over readable content, then read the exact
-   path. For large assets, use byte-range slicing rather than dumping whole
-   files, and keep outputs narrow.
-6. **Use `extract` for batches** instead of dozens of single-file reads.
-   Manifests accept one CASC path per line, ignoring blank lines and `#`
-   comments. Paths are confined to `--output-dir`; never try to escape it.
-7. **Use codecs for derived output:** BLP to PNG, DB2 to JSON (with a DBD schema
-   for named fields), and DBD validation/inspection. Raw `read`/`extract`
-   remain byte-exact; codecs never replace raw provenance.
-8. **Respect offline and cache state.** Use `--offline` when network access is
-   not allowed; supply `--listfile` or DBD files explicitly if the cache lacks
-   them. Do not delete or bypass a working cache to force a download.
-9. **Use the daemon deliberately.** The default daemon improves repeat CLI
-   calls and exits after 5 minutes idle. Use `--no-daemon` when isolation is
-   required, and `daemon status`/`daemon stop` to inspect or stop a worker.
-10. **Use MCP only when the host has no Shell** and exposes the built-in stdio
-    MCP server. Preserve the compatible `casc_open`, `casc_find`, `casc_read`,
-    and `casc_close` calls, and close every handle with `casc_close` when done.
-11. **Do not install dependencies automatically.** If the binary is missing,
-    ask the user to provide or build it. Never embed private paths,
-    credentials, or private workspace references in outputs or documentation.
+   Specify a likely `--branch` and a small `--max-results` (default 200, max
+   1000). Treat every match as a **candidate**; a listfile match alone does not
+   prove the active build can open it.
+   - CLI `find --verify` and `--only-available` perform a metadata open/size
+     check only (no content decompression); reports label verification as
+     `metadata`.
+   - `wow-casc verify --path <casc-path>` (or `--fdid <id>`) performs a content
+     read and reports `readable` only when that read succeeds.
+   - MCP `casc_find` with `verify: true` performs content-read verification and
+     reports readable/unreadable counts; default MCP results remain candidates.
+   - An exact successful `read` is the strongest content evidence.
+5. **Use `grep` for text search** over readable files:
+   `wow-casc grep --storage '<WoW>/Data' --pattern '<regex>' --mask '<wildcard>'
+   --max-matches <n> [--context <lines>] [--case-sensitive] [--literal] --json`.
+   Matching is case-insensitive regex by default; `--literal` escapes regex
+   syntax. Use a narrow mask and bounded match count. Binary content is skipped.
+6. **Use `verify` for an exact readability check**, separate from `find
+   --verify`: `wow-casc verify --storage '<WoW>/Data' --path '<casc-path>'
+   --json` (or `--fdid <id>`). It attempts a content read; if a local file is
+   incomplete (for example some `wowf` payloads), do not claim the whole file
+   was read. `wow-casc` does not recover encryption keys or bypass unavailable
+   sections.
+7. **Use `extract` for batches** instead of dozens of single-file reads:
+   `--path <casc-path>` and/or `--fdid <id>` repeated, or `--manifest
+   <paths.txt>`, with `--output-dir <dir>` and optional `--force`. Manifest
+   blank lines and `#` comments are ignored. CASC-relative paths are preserved;
+   FileDataID extractions are written under `fdid/<id>`. Paths are confined to
+   the output directory; never try to escape it. All entries are reported, and
+   any failure yields a nonzero exit code.
+8. **Decode derived formats explicitly.** Raw `read`/`extract` remain
+   byte-exact:
+   - **BLP → PNG:** `wow-casc blp --storage '<WoW>/Data' --path '<file.blp>'
+     --output '<file.png>' [--force] --json` (or `--fdid <id>`), or
+     `read --convert png --output <file.png>`. Supported inputs are BLP2 direct
+     paletted/BGRA/DXT1/DXT3/DXT5; unsupported variants fail rather than
+     producing guessed pixels.
+   - **DB2 → JSON:** `wow-casc db2 --storage '<WoW>/Data' --path
+     '<DBFilesClient/Table.db2>' --table <Table> [--limit <n>] [--filter
+     'Field=Value'] [--offline] --json` (or `--fdid <id>`). `--table` is
+     inferred from a `.db2` filename or known FileDataIDs when possible;
+     otherwise supply it. `--filter` predicates are repeated, combined with
+     AND, and match typed record fields exactly. Only WDC4/WDC5 are supported.
+     A named DBD schema is required; supply `--dbd-cache-dir <dir>` for the
+     offline schema cache. If a local DB2 is incomplete, output carries
+     `complete: false` and a warning and includes only accessible records—never
+     describe that as complete and never imply key recovery/bypass.
+9. **Respect offline and cache state.** `--offline` forbids network access
+   (including listfile and DBD schema downloads) and uses explicit inputs or
+   the local/per-user cache. Without `--listfile`, the CLI checks a local
+   `community-listfile.csv`, then the per-user cache, then (only online)
+   downloads the fixed official community listfile; an existing cache is reused
+   without periodic refresh. An explicit `--listfile` that does not exist is an
+   error. There is no standalone `cache` command; use `--dbd-cache-dir` for DBD
+   cache location and `--offline` to prevent downloads. A missing required
+   schema or offline listfile fails cleanly.
+10. **Use the daemon deliberately.** The default local daemon keeps CASC
+    metadata warm between CLI calls and exits after 5 minutes idle.
+    `--no-daemon` bypasses it for one invocation; `wow-casc daemon status` and
+    `wow-casc daemon stop` inspect or stop it. The MCP server runs in its own
+    stdio process, not through the CLI daemon.
+11. **Use MCP only when the host has no Shell** and exposes the built-in stdio
+    MCP server (`wow-casc mcp`). It preserves `casc_open`, `casc_find`,
+    `casc_read`, and `casc_close`, and adds `casc_info`, `casc_grep`,
+    `casc_db2`, and `casc_extract`. Close every handle with `casc_close` when
+    done (handles expire after 10 minutes idle). `casc_read` returns text or
+    base64 binary with legacy truncation bounds (100 KiB text, 500 KiB binary);
+    use the CLI for full binary files.
+12. **Do not install dependencies automatically.** If the binary is missing,
+    ask the user to provide or build it. Keep private paths, credentials, and
+    private workspace references out of outputs and documentation. Report
+    `buildNumber`, product, branch, locale, FileDataID/path, and SHA-256 with
+    evidence; distinguish metadata checks from full content reads.
 
-See [README.md](README.md) for complete command parameters, MCP compatibility,
-codec details, cache/offline behavior, and testing instructions. Validation
+See [README.md](README.md) for complete command parameters, MCP tool schemas,
+codec limits, daemon/offline behavior, and testing instructions. Validation
 evidence belongs in [docs/VALIDATION.md](docs/VALIDATION.md).

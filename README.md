@@ -1,78 +1,77 @@
 # wow-casc
 
-`wow-casc` reads, searches, verifies, and extracts files from a local World of
-Warcraft CASC installation. Version 2 is a single Rust binary that provides
-both a command-line interface and a built-in stdio MCP server over one shared
-CASC and codec core. It does not require Node.js.
+`wow-casc` reads, searches, verifies, extracts, and decodes files from a local
+World of Warcraft CASC installation. Version 2 is a single Rust binary that
+provides both a command-line interface and a built-in stdio MCP server over one
+shared CASC and codec implementation. It does not require Node.js.
 
-> **Pre-release draft:** this README is being reconciled against the built v2
-> binary's `--help` and MCP `tools/list`. Command spellings and codec flags
-> below are anticipated interfaces until that reconciliation lands. Validation
-> results are recorded only in [docs/VALIDATION.md](docs/VALIDATION.md) and
-> remain pending until executed.
+> **Pre-release draft:** command behavior is reconciled against the release
+> candidate binary's `--help` and MCP `tools/list`; final interface details are
+> confirmed at freeze. Validation results live in
+> [docs/VALIDATION.md](docs/VALIDATION.md) and remain pending until recorded.
 
 ## Quick start
 
-A WoW storage argument is the WoW **`Data` root**, such as `<WoW>/Data` (on
-Windows, `<WoW>\Data`). Do not pass the add-on directory or `_retail_\Data`.
+A storage argument is the WoW **`Data` root**, such as `<WoW>/Data` (on Windows,
+`<WoW>\Data`). Do not pass `_retail_\Data`, `_retail_`, or the live `AddOns`
+directory.
 
 ```sh
-# List products/builds detected under the storage root
+# List products, builds, and locales found in the installation
 wow-casc products --storage '<WoW>/Data' --json
 
-# Show active build metadata
-wow-casc info --storage '<WoW>/Data' --branch retail --json
+# Show active build metadata for a product/locale
+wow-casc info --storage '<WoW>/Data' --product wow --locale enUS --json
 
-# Search lazily loaded listfile candidates, narrowed to the active build
+# Find candidates, keeping only paths that pass the CLI metadata availability check
 wow-casc find --storage '<WoW>/Data' \
-  --branch retail \
-  --mask 'interface/addons/blizzard_*/mainline/*.lua' \
-  --only-available \
-  --max-results 20 \
-  --json
+  --mask 'interface/addons/blizzard_framexml/mainline/*.lua' \
+  --branch retail --only-available --max-results 20 --json
 
 # Read a known text path
 wow-casc read --storage '<WoW>/Data' \
-  --path 'interface/addons/blizzard_uiparent/mainline/uiparent.lua' \
-  --json
+  --path 'interface/addons/blizzard_framexml/mainline/alertframes.lua' --json
 
-# Write a binary asset directly to a file
-wow-casc read --storage '<WoW>/Data' \
-  --fdid 123456 \
-  --output './chatbubble.blp' \
-  --json
+# Read a file by FileDataID into a raw output file
+wow-casc read --storage '<WoW>/Data' --fdid <fdid> --output './asset.blp' --json
 
-# Extract a batch using the active build
+# Decode a BLP2 texture to PNG
+wow-casc blp --storage '<WoW>/Data' --fdid <fdid> --output './texture.png' --json
+
+# Extract a batch from a manifest
 wow-casc extract --storage '<WoW>/Data' \
-  --manifest './paths.txt' \
-  --output-dir './extracted' \
-  --json
+  --manifest './paths.txt' --output-dir './extracted' --json
 ```
 
-`--storage` accepts a relative or absolute path. Always quote it in shells.
-Results and evidence records should include the active `buildNumber`, product,
-branch, and locale when applicable.
+Always quote storage paths in shells. Results that carry provenance should be
+recorded with `buildNumber`, product, branch, locale, and path/FileDataID.
 
 The root [`SKILL.md`](SKILL.md) is the Agent Skill for tool-using assistants.
 
 ## Installation
 
-Release artifacts are single executables for supported Windows, Linux, and
-macOS targets. Put the executable on `PATH` as `wow-casc` (or use the platform
-executable name directly).
+Release artifacts provide one executable for supported Windows, Linux, and
+macOS targets. Put it on `PATH` as `wow-casc` (`.exe` on Windows).
 
-Build from source with a Rust toolchain:
+Building from source requires, in addition to Rust/Cargo:
+
+- CMake and a C/C++ toolchain (on Windows, the current build uses the
+  Visual Studio 17 2022 x64 generator);
+- the CascLib source already vendored under `vendor/CascLib/` in this
+  repository (no separate CascLib download is needed).
+
+Build:
 
 ```sh
 cargo fetch --locked
-cargo build --release --offline --locked
+cargo build --release --locked --offline
 ```
 
 The binary is written to `target/release/wow-casc` (`.exe` on Windows). Use
-`--offline` after dependencies have been fetched. Live CASC commands require a
-local World of Warcraft installation; unit tests do not.
+`--offline` after dependencies are fetched. Live CASC commands require a local
+World of Warcraft installation; unit tests do not.
 
-Release artifacts ship the executable together with `LICENSE`,
+Release artifacts and CI uploads ship the executable with `LICENSE`,
 `docs/THIRD_PARTY.md`, `docs/THIRD_PARTY_RUST.md`, and the retained
 `docs/licenses/**` texts. Keep those files with the binary when redistributing.
 
@@ -80,168 +79,159 @@ Release artifacts ship the executable together with `LICENSE`,
 
 ### Products, branches, and locales
 
-A WoW `Data` root can contain multiple products and branches. Use
-`products`/`info` to inspect what is present, then select one client context
-explicitly:
+`products` reads the installation metadata (`.build.info` beside `Data`) and
+reports each product's version, build number, and locales. Multiple products or
+builds can be present in one installation.
 
-```sh
-wow-casc products --storage '<WoW>/Data' --json
-wow-casc info --storage '<WoW>/Data' \
-  --product wow --branch mainline --locale enUS --json
-```
+- `--product` selects the CASC product root (for example `wow` or `wowf`).
+  When omitted, it is inferred from the branch: `forever` → `wowf`, `ptr` →
+  `wowt`, `vanilla` → `wow_classic_era`, other Classic branches →
+  `wow_classic`, otherwise `wow`. Supply `--product` explicitly when the
+  installation uses a different product code.
+- `--branch` selects listfile/branch filtering. Accepted aliases are normalized
+  before use:
+  - `retail`, `mainline`, `live`, `wow` → `mainline`
+  - `ptr`, `retail_ptr`, `wowt`, `beta` → `ptr`
+  - `classic`, `wow_classic` → `classic`
+  - `vanilla`, `era`, `classic_era`, `classicera`, `wow_classic_era` →
+    `vanilla`
+  - `tbc`, `bc`, `bcc`, `burning_crusade` → `tbc`
+  - `wrath`, `wotlk` → `wrath`
+  - `cata`, `cataclysm` → `cata`
+  - `mists`, `mop` → `mists`
+  - `forever`, `wowf`, `camelot` → `forever`
+- `--locale` selects localized resource resolution (for example `enUS` or
+  `zhCN`); `enUS` is the default when omitted. Unknown locale values are
+  rejected rather than silently mapped.
 
-- **Product** selects an installed product (for example the base product,
-  PTR, or a Classic-family product reported by `products`).
-- **Branch** selects the client branch. Legacy names such as `retail`/
-  `mainline`, `ptr`, `classic`, `vanilla`, `tbc`, `wrath`, `cata`, and `mists`
-  are normalized through one resolver. The `forever` and `wowf` branch names
-  are accepted for the Forever client where that product/build is installed.
-- **Locale** selects localized resource resolution for the active product.
-
-Branch/selection aliases are validated and conflicting selectors are rejected.
-Run `products` on the target installation for the authoritative local list.
+Contradictory explicit product/branch selections (for example, `--product wow
+--branch forever`) are rejected before storage is opened. Use `products` and
+select a consistent product/branch pair; an explicit `--product` that matches
+the inferred product is allowed.
 
 ### Paths and FileDataIDs
 
-Files can be addressed by CASC path (`--path`) or by numeric FileDataID
-(`--fdid`). Both resolve through the active product/branch/locale and report
-the same build metadata. Use `fdid` when a numeric ID is known or when the
-listfile does not contain a name.
+Files can be addressed by CASC path (`--path`) or numeric FileDataID (`--fdid`).
+Both resolve through the active product/branch/locale and report build
+metadata. If a path read fails, the CLI may consult the listfile to recover its
+FileDataID and retry by ID; use exact paths for evidence rather than wildcard
+strings.
 
 ### Candidates versus readable files
 
-The community listfile contains names collected across products and versions.
-A listfile match is only a **candidate**. It does not prove that the active
-client build contains or can read the path.
+The community listfile contains names collected across products and versions. A
+listfile match is only a **candidate**; it does not prove that the active client
+build contains or can read the file. `wow-casc` keeps the checks distinct:
 
-- `find` treats listfile rows as candidates by default.
-- `--only-available` returns only candidates that can be opened/read in the
-  active build.
-- `--verify` (or the standalone `verify` operation) checks readability for
-  returned candidates and annotates the result.
-- An exact `read` is the strongest proof of content and provenance.
+- `find` returns listfile candidates by default.
+- CLI `find --verify` and `find --only-available` perform a **metadata**
+  open/size check (no content decompression) and label verification `metadata`.
+  `--only-available` returns only entries that pass that metadata check.
+- Standalone `verify --path <casc-path>` or `verify --fdid <id>` performs a
+  content read and reports `verification: "readable"` only when the read
+  succeeds.
+- MCP `casc_find` with `verify: true` performs content-read verification and
+  reports readable/unreadable counts (keeping legacy labels), while default MCP
+  results remain candidates.
+- An exact successful `read` is the strongest content evidence.
 
-Verification applies to returned candidates, not every matching listfile row.
+None of these modes recovers encryption keys or bypasses sections that are not
+locally accessible.
 
 ### `buildNumber` provenance
 
-Every evidence record should include `buildNumber` alongside product, branch,
-and locale when relevant. Blizzard can move, replace, or remove CASC resources
-between client builds, so a path or hash without its build is incomplete
-provenance.
+Blizzard can move, replace, or remove CASC resources between builds. Record
+`buildNumber` (and product, branch, locale, and path/FileDataID where relevant)
+with every source or artifact used as evidence.
 
 ## CLI reference
 
-> Command names and option spellings in this section are anticipated until
-> reconciled with the built binary. After reconciliation this notice is
-> removed and the reference is the source of truth.
+### Global options
 
-### Command summary
-
-| Command or mode | Purpose |
-| --- | --- |
-| `products` | List products, branches, locales, and builds found under a `Data` root. |
-| `info` | Show active build and storage metadata. |
-| `read` | Read text or write raw bytes by path or FileDataID; supports byte-range slicing. |
-| `extract` | Safely write a batch of paths/FileDataIDs while preserving relative layout. |
-| `find` | Lazy listfile wildcard search with branches/locales, `--verify`, and `--only-available`. |
-| `verify` | Check whether an exact path or FileDataID is readable in the active build. |
-| `grep` | Search text content and report match locations with build provenance. |
-| `daemon status`, `daemon stop` | Inspect or stop the local daemon (5-minute idle timeout). |
-| `blp` | Decode a BLP texture to PNG. |
-| `db2` | Export DB2 rows to JSON, optionally with a DBD schema. |
-| `dbd` | Validate or inspect DBD definitions. |
-| `cache` | Inspect or manage cached listfile/DBD/derived artifacts. |
-| `mcp` | Run the built-in stdio MCP server. |
-
-### General options
+Global options may appear before or after the subcommand.
 
 | Option | Description |
 | --- | --- |
-| `--storage <path>` | WoW `Data` root to open (not `_retail_\Data`). |
-| `--product <name>` | Select an installed product. |
-| `--branch <name>` | Select branch, including legacy aliases and `forever`/`wowf`. |
-| `--locale <code>` | Select locale for resource resolution. |
-| `--listfile <file>` | Use an explicit community listfile instead of the cache. |
-| `--offline` | Never perform network requests; use explicit inputs or cache. |
-| `--cache-dir <dir>` | Override the cache directory. |
-| `--no-daemon` | Bypass the local daemon for this invocation. |
-| `--json` | Emit machine-readable JSON (the default for non-text output). |
-| `--help`, `--version` | Show help or version. |
+| `--storage <path>` | WoW `Data` root to open; also readable from `WOW_CASC_STORAGE`. |
+| `--product <name>` | Select a CASC product root when inference is not desired. |
+| `--branch <name>` | Normalize and apply a branch filter, including `forever`/`wowf`. |
+| `--locale <code>` | Select locale (default `enUS`). |
+| `--no-daemon` | Run this invocation in-process instead of using the daemon. |
+| `--offline` | Forbid network access; use explicit inputs or cache only. |
+| `--json` | Emit JSON metadata where a command otherwise prints raw text. |
+| `--help`, `--version` | Show help or `wow-casc 2.0.0`. |
+
+### Command summary
+
+| Command | Purpose |
+| --- | --- |
+| `products` | List products, versions, build numbers, and locales from installation metadata. |
+| `info` | Show active product/build/storage metadata. |
+| `find` | Lazy listfile wildcard search with branches, metadata verify, and only-available filtering. |
+| `read` | Read text, write raw bytes by path/FileDataID, slice text lines, or convert BLP to PNG. |
+| `verify` | Check an exact path or FileDataID with a content read. |
+| `blp` | Decode a BLP2 texture to a PNG file (BLP2 direct formats only). |
+| `extract` | Safely write paths/FileDataIDs in batch while preserving relative layout. |
+| `grep` | Search text in readable files with regex/literal matching and context. |
+| `db2` | Decode a WDC4/WDC5 DB2 table to JSON using a named DBD schema. |
+| `daemon status`, `daemon stop` | Inspect or stop the local daemon (5-minute idle timeout). |
+| `mcp` | Run the built-in stdio MCP server. |
 
 ### `products` and `info`
 
 ```sh
 wow-casc products --storage '<WoW>/Data' --json
-wow-casc info --storage '<WoW>/Data' --json
+wow-casc info --storage '<WoW>/Data' --product wow --branch mainline --locale enUS --json
 ```
 
-`products` enumerates products/branches/build metadata available under the
-storage root. `info` reports the active selection's `codeName`, `buildNumber`,
-product/branch/locale details, local file count, and normalized storage path.
-
-### `read`
-
-```sh
-wow-casc read --storage '<WoW>/Data' --path '<casc-path>' [--json]
-wow-casc read --storage '<WoW>/Data' --fdid <id> --output '<file>' [--force] [--json]
-```
-
-Text files can be returned directly. Binary files must be written with
-`--output`; the CLI writes the original bytes and does not print large binary
-data as base64. Existing output files are protected unless `--force` is
-supplied. JSON metadata includes build, path/FileDataID, size, encoding (or raw
-output marker), and SHA-256.
-
-**Slicing:** read a byte range for large assets or targeted inspection:
-
-```sh
-wow-casc read --storage '<WoW>/Data' --path '<casc-path>' \
-  --offset 0 --length 4096 --output './slice.bin' --json
-```
-
-The exact range option names are reconciled against built help; a byte-range
-read never changes the bytes returned for a full read.
-
-### `extract`
-
-```sh
-wow-casc extract --storage '<WoW>/Data' \
-  --path '<casc-path>' --path '<casc-path>' \
-  --output-dir '<dir>' [--force] [--json]
-
-wow-casc extract --storage '<WoW>/Data' \
-  --manifest '<paths.txt>' --output-dir '<dir>' [--force] [--json]
-```
-
-Repeat `--path`/`--fdid` for explicit items, or provide a manifest with one
-CASC path per line. Blank lines and lines beginning with `#` are ignored.
-CASC-relative directories are preserved. Absolute paths, `..`, drive/stream
-qualifiers, and other output-directory escapes are rejected; links/junctions
-that could redirect output outside the target directory are rejected. All
-files are reported, and any failure produces a nonzero exit code. Existing
-outputs require `--force`.
+`products` returns `storagePath` and a `products` array of
+`{product, version, buildNumber, locales}`. `info` returns `codeName`,
+`buildNumber`, `localFileCount`, `storagePath`, `product`, and `locale`.
 
 ### `find`
 
 ```sh
 wow-casc find --storage '<WoW>/Data' \
-  --mask '<wildcard>' \
-  [--branch <name>] [--product <name>] [--locale <code>] \
-  [--verify | --only-available] [--max-results <n>] \
-  [--listfile <file>] [--json]
+  --mask 'interface/addons/blizzard_framexml/mainline/*.lua' \
+  --branch retail --verify --max-results 20 --json
 ```
 
-- Wildcards are case-insensitive: `*` matches any characters and `?` matches
-  one character.
-- Listfile loading is lazy and only happens for name-based operations.
-- Default limit is 200; maximum is 1000.
-- Output includes active build, candidate/returned counts, pagination metadata,
-  verification state, and listfile source.
-- `--only-available` filters to candidates readable in the active build.
-- `--verify` checks returned candidates and annotates availability, size, and
-  verification errors.
-- `--listfile` overrides the cached community listfile.
+Options:
+
+| Option | Description |
+| --- | --- |
+| `--mask <wildcard>` | Required case-insensitive wildcard: `*` any characters, `?` one character. |
+| `--listfile <file>` | Use a specific listfile instead of the local default/download. |
+| `--max-results <n>` | Return at most `n` results; default 200, allowed 1–1000. |
+| `--verify` | Annotate returned candidates with CLI metadata open/size results. |
+| `--only-available` | Keep only candidates passing the CLI metadata check. |
+
+Listfile loading is lazy and only happens for name-based operations. Output
+includes `buildNumber`, returned/candidate counts, pagination, listfile
+metadata, `method: "mmap-memchr-rayon"`, verification metadata, and `files`
+entries (`name`, `path`, `fileDataId`, `size`, `available`, `_source`,
+`verification`).
+
+### `read`
+
+```sh
+wow-casc read --storage '<WoW>/Data' --path '<casc-path>' --json
+wow-casc read --storage '<WoW>/Data' --fdid <id> --output './asset.blp' --json
+wow-casc read --storage '<WoW>/Data' --path '<casc-path>' \
+  --start-line 10 --end-line 30 --json
+wow-casc read --storage '<WoW>/Data' --path '<texture.blp>' \
+  --convert png --output './texture.png' --json
+```
+
+- `--path` and `--fdid` are mutually exclusive; one is required.
+- Text output is printed raw only for `read` without `--json`; add `--json` for
+  `{buildNumber, path, fileDataId, size, encoding: "utf8", sha256, text}`.
+- Binary data requires `--output` and is written as original bytes; use
+  `--force` to replace an existing file.
+- `--start-line <n>` / `--end-line <n>` slice 1-based text lines inclusively.
+- `--convert png` decodes BLP2 content to PNG bytes before writing, changing
+  the reported `size` and `sha256` to the PNG output.
+- `--listfile` allows path-to-FileDataID fallback when a direct path read fails.
 
 ### `verify`
 
@@ -250,87 +240,141 @@ wow-casc verify --storage '<WoW>/Data' --path '<casc-path>' --json
 wow-casc verify --storage '<WoW>/Data' --fdid <id> --json
 ```
 
-Proves whether an exact path or FileDataID is readable in the active build and
-reports the build metadata. This is stronger evidence than a listfile match for
-an exact path, and separate from `find --verify`, which checks returned
-candidates.
+`verify` performs a content read and returns `buildNumber`, path/FileDataID,
+`available`, `verification: "readable"`, and `size`, or exits nonzero when the
+content cannot be read. This is stronger than `find --verify` metadata checks
+but still depends on local file completeness; it never recovers keys or
+bypasses unavailable sections.
+
+### `blp`
+
+```sh
+wow-casc blp --storage '<WoW>/Data' \
+  --path 'interface/tooltips/chatbubble.blp' \
+  --output './chatbubble.png' --json
+```
+
+`blp` is a convenience form of `read --convert png` and requires `--output`.
+It decodes BLP2 direct paletted/BGRA/DXT1/DXT3/DXT5 inputs; unsupported
+variants fail instead of emitting guessed pixels. Raw `read`/`extract` remain
+byte-exact.
+
+### `extract`
+
+```sh
+wow-casc extract --storage '<WoW>/Data' \
+  --path '<casc-path>' --path '<casc-path>' \
+  --output-dir '<dir>' [--force] --json
+
+wow-casc extract --storage '<WoW>/Data' \
+  --manifest '<paths.txt>' --output-dir '<dir>' [--force] --json
+```
+
+Use repeated `--path` and/or `--fdid`, or `--manifest` with one path per line.
+Blank lines and lines beginning with `#` are ignored. CASC-relative paths are
+preserved; FileDataID extractions are placed under `fdid/<id>`. Absolute paths,
+`..`, drive/stream qualifiers, and other output-directory escapes are rejected;
+links/junctions that could redirect output outside the directory are rejected.
+Existing outputs require `--force`. Every requested entry is reported, and any
+failure produces a nonzero exit code.
 
 ### `grep`
 
 ```sh
 wow-casc grep --storage '<WoW>/Data' \
-  --pattern '<text-or-regex>' \
-  [--mask '<wildcard>'] [--max-results <n>] [--json]
+  --pattern 'GetInstanceInfo' \
+  --mask 'interface/addons/blizzard_framexml/mainline/*.lua' \
+  --max-matches 50 --context 1 --json
 ```
 
-`grep` searches text content in readable files (optionally narrowed by a
-wildcard mask and active product/branch/locale) and reports the path, build,
-and match locations without turning unreadable listfile candidates into
-readable claims. Large binaries should be extracted and inspected as files,
-not printed through CLI stdout.
+- `--pattern <regex>` is required; matching is case-insensitive regex by default.
+- `--mask` defaults to `*`; narrow it to control scan cost.
+- `--literal` treats the pattern as literal text; `--case-sensitive` enables
+  case-sensitive matching.
+- `--context <n>` includes 0–50 surrounding lines (default 0); `--max-matches
+  <n>` (default 200, max 10000; `--max-results` is accepted as an alias) bounds
+  matches.
+- Files larger than 16 MiB are skipped (`skippedFiles`). Files with more than
+  100,000 lines, matches/context lines over 64 KiB, or aggregate match/context
+  output beyond the 4 MiB budget stop with `truncated: true` rather than
+  emitting oversized/partial rows. Output is
+  `{buildNumber, count, matches: [...], truncated, skippedFiles}` with each
+  match containing `path`, `line`, `text`, `context`, and `buildNumber`.
+- Binary files (NUL in the first 512 bytes) are skipped.
+
+### `db2`
+
+```sh
+wow-casc db2 --storage '<WoW>/Data' \
+  --path 'DBFilesClient/Map.db2' --table Map --locale zhCN \
+  --limit 5 --filter 'ID=0' --json
+
+wow-casc db2 --storage '<WoW>/Data' \
+  --fdid 1349477 --table Map --offline \
+  --dbd-cache-dir './dbd-cache' --json
+```
+
+- `--path` or `--fdid` selects the DB2 payload; `--table` names the DBD schema.
+  It is inferred from a `.db2` filename stem or known FileDataIDs when
+  possible; otherwise `--table` is required.
+- `--filter 'Field=Value'` may be repeated; predicates are ANDed and match
+  typed fields exactly. `--limit <n>` caps returned rows; the decoder still
+  validates the input before applying the output limit.
+- Only WDC4/WDC5 are supported. A named DBD schema is required; missing schemas
+  fail. `--dbd-cache-dir <dir>` selects the bounded schema cache (DBD files up
+  to 8 MiB); `--listfile <file>` can recover a path's FileDataID. Decoding is
+  bounded to 256 MiB input and a 64 MiB decoded-string/key budget.
+- `--offline` forbids network schema download and uses cache/explicit inputs.
+- Output includes `buildNumber`, `product`, `locale`, `complete`, optional
+  `warning`, and decoded `data`. When a locally stored DB2 is incomplete (for
+  example some `wowf` tables), `complete` is `false`, accessible records are
+  returned, and a warning is emitted. The CLI never recovers encryption keys
+  or claims inaccessible sections were decoded.
 
 ### Daemon, `status`, and `stop`
 
 ```sh
 wow-casc daemon status --json
 wow-casc daemon stop --json
-wow-casc read --no-daemon --storage '<WoW>/Data' --path '<casc-path>'
+wow-casc info --no-daemon --storage '<WoW>/Data' --json
 ```
 
-The local daemon keeps CASC metadata warm between short CLI calls and exits
-after **5 minutes idle**. `--no-daemon` bypasses it for a single invocation.
-Use the daemon status/stop commands to inspect or terminate a running worker.
-The MCP server is a separate stdio session and is not required to use the
-daemon.
+By default CLI operations use a current-user local daemon that keeps storage
+metadata warm between calls. The daemon exits after **5 minutes idle**.
+`--no-daemon` runs one invocation in-process. `daemon status` reports
+`{running, uptimeSeconds}`; `daemon stop` requests shutdown and reports
+`{stopped}`. The IPC endpoint is user-scoped (Windows named pipe or Unix domain
+socket) with bounded framing and request/startup deadlines. `mcp` runs its own
+stdio session and does not use the CLI daemon.
 
-### Codecs: BLP, PNG, DB2, JSON, DBD
+### Listfile cache and offline mode
 
-```sh
-# Decode a BLP texture to PNG
-wow-casc blp --storage '<WoW>/Data' \
-  --path 'interface/tooltips/chatbubble.blp' \
-  --output './chatbubble.png' --json
-
-# Export a DB2 table to JSON (optionally using a DBD schema)
-wow-casc db2 --storage '<WoW>/Data' \
-  --path 'DBFilesClient/Spell.db2' \
-  --dbd '<Spell.dbd>' \
-  --output './Spell.json' --json
-
-# Validate or inspect a DBD definition
-wow-casc dbd --path '<Spell.dbd>' --json
-```
-
-Raw `read`/`extract` remain byte-exact; codecs are separate derived operations
-with their own outputs. DBD definitions can be supplied explicitly or resolved
-from the offline cache; unsupported formats and missing schemas fail with a
-nonzero exit code rather than guessed output.
-
-### Cache and offline mode
-
-Cached inputs include the community listfile, DBD definitions, and derived
-codec outputs where applicable. A failed refresh keeps a usable older cache;
-downloaded listfiles are size-validated before replacing an existing cache.
-
-```sh
-wow-casc cache --help
-wow-casc find --offline --listfile './community-listfile.csv' \
-  --storage '<WoW>/Data' --mask '*.lua' --json
-```
-
-`--offline` forbids network access and uses only explicit files or existing
-cache entries. Commands that need an uncached network resource fail clearly
-instead of silently downloading. Use `--cache-dir` to isolate cache state.
+- If `--listfile` is supplied, it is used directly; a nonexistent explicit path
+  is an error.
+- Without `--listfile`, resolution checks a local `community-listfile.csv`
+  beside the storage root or in the current directory, then the per-user cache
+  (`$LOCALAPPDATA/wow-casc/community-listfile.csv` on Windows;
+  `$XDG_CACHE_HOME/wow-casc/community-listfile.csv` or
+  `~/.cache/wow-casc/community-listfile.csv` on Unix). If none exists, normal
+  online mode downloads the fixed official community listfile and caches it.
+  An existing cache is reused without periodic refresh. `--offline` forbids all
+  network access and fails cleanly when no local/cached listfile is available.
+  First-use listfile download cost is network work and is separate from
+  benchmark runs that use an existing 149.53 MiB local listfile.
+- DBD schemas use `--dbd-cache-dir` and bounded cache reads; `--offline`
+  prevents network refreshes. There is no standalone `cache` command.
+- Listfile resolution happens before daemon dispatch; cached downloads are
+  validated and never silently replace a usable file with a partial result.
 
 ## Built-in stdio MCP server
 
-Start the built-in MCP transport from the same binary:
+Start the built-in MCP server from the same binary:
 
 ```sh
 wow-casc mcp
 ```
 
-Example stdio MCP client configuration:
+Example stdio MCP configuration:
 
 ```json
 {
@@ -344,67 +388,81 @@ Example stdio MCP client configuration:
 }
 ```
 
-The transport command/argument is reconciled against the built binary help.
-The server reports metadata name `wow-casc` and version `2.0.0`.
+The server reports name `wow-casc`, version `2.0.0`, and MCP protocol version
+`2024-11-05`; messages are line-delimited JSON-RPC over stdio. Input lines are
+bounded to 1 MiB and queued with backpressure. Notifications (no `id`) produce
+no response. Invalid requests/params (including unknown tools or invalid
+arguments) return JSON-RPC `-32600`/`-32602` errors; operational tool failures
+use an MCP tool result with `isError: true`. Handles are session-scoped, expire
+after 10 minutes of inactivity, and release their storage on expiry or
+`casc_close`.
 
-### Compatible tools
+### Tools
 
-The MCP server preserves the four v1 tool names and core behavior:
+The four v1 tools remain compatible; v2 adds four more tools over the same
+storage handle:
 
 | Tool | Required inputs | Behavior |
 | --- | --- | --- |
-| `casc_open` | `storagePath` | Opens CASC storage and returns `handleId`, build/install metadata, TTL, and next-step hints. |
-| `casc_find` | `handleId`, `mask` | Finds candidates with optional `listfilePath`, `maxResults` (default 200, max 1000), branch/flavor aliases (`branch`, `environment`, `flavor`, `productFlavor`, `clientFlavor`), and `verify`. Returns files, counts, pagination, listfile metadata, branch filter metadata, and verification state. |
-| `casc_read` | `handleId`, `filePath` | Returns UTF-8 text (no NUL bytes) or base64 binary. Text responses over 100 KiB and binary responses over 500 KiB are truncated with `truncated`, `fullSize`, and a hint. |
-| `casc_close` | `handleId` | Closes the handle. Repeated close or an expired handle reports `closed: false`. |
+| `casc_open` | `storagePath` | Open storage; optional `product`/`locale`; returns `handleId`, build/install metadata, `ttlMinutes: 10`, and hints. |
+| `casc_find` | `handleId`, `mask` | Find candidates with optional `listfilePath`, `maxResults` (default 200, max 1000), branch/flavor aliases (`branch`, `environment`, `flavor`, `productFlavor`, `clientFlavor`), and `verify`. With `verify: true`, performed as a content read and reported with `verification.method: "content"` and readable/unreadable counts. |
+| `casc_read` | `handleId`, `filePath` | Return UTF-8 text (no NUL bytes in first 512 bytes) or base64 binary. Text responses over 100 KiB and binary responses over 500 KiB are truncated with `truncated`, `fullSize`, and a hint. |
+| `casc_close` | `handleId` | Close a handle; repeated close or an expired handle reports `closed: false`. |
+| `casc_info` | `handleId` | Return build/product/locale/storage metadata for a handle. |
+| `casc_grep` | `handleId`, `pattern` | Text search with optional `mask`, `listfilePath`, `context`, `maxMatches`, `caseSensitive`, and `literal`. |
+| `casc_db2` | `handleId` | Decode DB2 with optional `path`, `fdid`, `table`, `listfilePath`, `dbdCacheDir`, `limit`, `filter`, and `offline`. |
+| `casc_extract` | `handleId`, `outputDir` | Extract optional `paths`/`fdids` with `listfilePath` and `force` using the same safe output rules. |
 
-Handles expire after 10 minutes of inactivity and release their CASC session.
-`casc_find` results are listfile candidates by default (`size`/`available` null);
-set `verify: true` or use `casc_read` on an exact path for readability/content
-evidence. Additive response fields are compatible; new v2 capabilities are
-reported by the built binary's MCP tool list.
+MCP `casc_read` keeps the legacy base64 response mode and truncation bounds for
+protocol compatibility; use the CLI for full binary files. A listfile match in
+`casc_find` is still a candidate unless `verify: true` or an exact `casc_read`
+proves readability. Additive fields and tools are compatible with v1 callers.
 
-## Migration from v1 (Node.js)
+## Version 2 notes
 
-- `node scripts/wow-casc.js ...` becomes `wow-casc ...`.
-- `node index.js` becomes the built-in stdio MCP transport (`wow-casc mcp`).
+- Version 2 is a single-binary release; legacy scripts, manifests, and runtime
+  dependency trees are not part of the v2 repository.
 - The four MCP tools `casc_open`, `casc_find`, `casc_read`, and `casc_close`
-  remain compatible.
-- Legacy CLI options such as `--storage`, `--mask`, `--branch`, `--max-results`,
-  `--listfile`, `--path`, `--output`, `--manifest`, `--output-dir`, `--force`,
-  and `--json` remain available where applicable. New v2 selectors and modes
-  (`--product`, `--locale`, `--fdid`, `--only-available`, `--offline`,
-  `--no-daemon`, slicing, `grep`, and codecs) are additive.
-- v1 listfile cache and codec limitations are replaced by the v2 cache/offline
-  model documented above. The Node entry points and dependency tree are not
-  part of v2.
+  remain compatible, including handle TTL, idempotent close, candidate
+  semantics, and MCP read truncation bounds. Version 2 adds `casc_info`,
+  `casc_grep`, `casc_db2`, and `casc_extract`.
+- `info` can report `localFileCount: 0` on modern builds where that native
+  count is unavailable; use `products` for installation metadata and do not
+  treat `localFileCount: 0` alone as absence of local data.
 
 ## Safety and limits
 
-- Binary data is written to files by the CLI; do not inject base64 blobs into
+- Binary data is written by the CLI to files; never inject base64 blobs into
   model context.
 - Extraction paths are confined to the chosen output directory; overwrite
   protection is on by default.
-- MCP retains the legacy base64 response and truncation behavior for protocol
-  compatibility; use the CLI for full binary output.
-- Storage arguments must point at the WoW `Data` root. Keep private paths and
-  credentials out of shared logs and documentation.
+- MCP retains the legacy base64 response and truncation behavior; use the CLI
+  for full binary output.
+- `wowf`/other local DB2 payloads may be incomplete or have inaccessible
+  sections. Outputs carry `complete: false`/warnings or stop at the first
+  unreadable byte; `wow-casc` does not perform key recovery or decryption
+  bypasses.
+- Keep private paths and credentials out of shared logs and documentation.
 
 ## Development and tests
 
 ```sh
 cargo fetch --locked
-cargo test --workspace --offline --locked
-cargo build --release --offline --locked
+cargo test --workspace --locked --offline
+cargo build --release --locked --offline
 ```
 
-Offline unit tests do not require a WoW installation. Live dual-client smoke
-tests and benchmarks are recorded in [docs/VALIDATION.md](docs/VALIDATION.md).
-The CI workflow runs the offline Cargo tests and release builds on Windows,
-Linux, and macOS. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
+Offline unit/protocol tests do not require a WoW installation. Live
+dual-client smoke tests, benchmarks, and review status are recorded in
+[docs/VALIDATION.md](docs/VALIDATION.md). CI runs the offline Cargo tests and
+release builds on Windows, Linux, and macOS; local Linux/macOS runtime may be
+unverified if those hosts are unavailable. See
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
 [docs/DECISIONS.md](docs/DECISIONS.md) for design and rationale.
 
 ## License
 
-MIT. See [LICENSE](LICENSE). Third-party notices, including any vendored CASC
-engine source, are recorded in [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md).
+MIT. See [LICENSE](LICENSE). Third-party notices, including vendored CascLib
+and its embedded components plus the Rust dependency inventory, are recorded
+in [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md) and
+[docs/THIRD_PARTY_RUST.md](docs/THIRD_PARTY_RUST.md).

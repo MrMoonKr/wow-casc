@@ -1,22 +1,19 @@
 # Architecture
 
-> **Draft status:** This document describes the intended v2 architecture and the
-> boundaries that are already fixed by the public contract. Engine-internals
-> sections marked **Pending evidence** must be completed from the verified
-> engine spike and the built binary before release.
-
-## Overview
-
-`wow-casc` v2 is a single Rust binary that exposes two front ends over one CASC
-engine:
+`wow-casc` v2 is a single Rust binary with two public front ends over one CASC
+engine and codec implementation:
 
 - a command-line interface (CLI) for shells, scripts, and agents;
 - a built-in stdio Model Context Protocol (MCP) server for MCP clients.
 
 The binary does not require Node.js and does not ship a separate MCP server
-script. Both front ends call the same engine and codec code, so opening,
-listing, searching, reading, verifying, and extracting use one implementation.
-The CLI and MCP do not invoke each other.
+script. Both front ends share the same storage, listfile, codec, and output
+safety code. The CLI and MCP do not invoke each other.
+
+> **Evidence status:** architecture and CLI/MCP behavior are described from the
+> implementation and release-candidate interface. Passing/failing release gates
+> are tracked only in [VALIDATION](VALIDATION.md); this document does not claim
+> that pending gates have passed.
 
 ```text
                  +------------------------------+
@@ -31,39 +28,45 @@ The CLI and MCP do not invoke each other.
                                     +--------------------------+---------------------+
                                     |                          |                     |
                               CASC storage             cache / listfile       daemon worker
-                              (<WoW>/Data)             (offline-capable)      (short-lived)
+                              (<WoW>/Data)             (offline-capable)      (per-user IPC)
 ```
 
 ## Process model
 
-- **CLI process.** A CLI invocation validates arguments, resolves the selected
-  storage/product/branch/locale, performs the requested operation, and writes
-  either human-readable text or JSON. Binary file bytes are written directly
-  to a file path rather than printed as base64.
-- **Built-in MCP server.** The same binary speaks MCP over standard input and
-  standard output. MCP handles are session-scoped, expire after 10 minutes of
-  inactivity, and can be closed explicitly with `casc_close`.
-- **Daemon.** By default, CLI calls may use a local daemon to keep CASC storage
-  metadata warm between short-lived commands. The daemon exits after 5 minutes
-  without requests. `--no-daemon` bypasses it for a single invocation; the
-  daemon-management commands report status and stop a running daemon.
-  **Pending evidence:** finalize exact command names, per-user scoping, IPC
-  transport, and lock behavior from the implemented binary help.
-- **Cache.** Listfile, DBD definitions, and derived codec results can be cached.
-  Normal operation may refresh network-backed inputs when allowed; offline mode
-  forbids network access and relies only on cached or explicitly supplied
-  inputs. Cache paths must be portable and may be overridden by the public CLI
-  cache option. **Pending evidence:** record final cache layout, invalidation,
-  and cache-management commands.
+- **CLI process.** A CLI invocation validates arguments, resolves storage,
+  product, branch, and locale, sends an operation request, and prints raw text
+  (for `read` without `--json`) or JSON. Relative input/output paths are
+  resolved against the caller's current directory before an operation is
+  dispatched. Binary file bytes are written to disk; they are not printed as
+  base64 by the CLI.
+- **Built-in MCP server.** `wow-casc mcp` speaks line-delimited JSON-RPC over
+  standard input/output. MCP handles are session-scoped, expire after 10
+  minutes of inactivity, and can be closed with `casc_close`. Malformed
+  requests/tool failures return protocol or tool errors without requiring a
+  restart.
+- **Daemon.** By default CASC operations use a current-user local daemon that
+  keeps storage metadata warm between short-lived CLI invocations. The IPC
+  endpoint is derived from the current OS user and namespace (Windows named
+  pipe or Unix domain socket) with bounded frames, request/startup deadlines,
+  peer checks, and stale-endpoint recovery. The daemon exits after 300 seconds
+  (5 minutes) without requests. `--no-daemon` runs one invocation in-process;
+  `daemon status` and `daemon stop` inspect or stop it. `products` and `mcp`
+  do not use the CLI daemon.
+- **Cache.** Name lookups use an explicit `--listfile`, a local
+  `community-listfile.csv` beside the storage root/current directory, or the
+  cached community listfile in normal online mode; `--offline` forbids network
+  fetches. DB2 DBD schemas use a bounded cache selected by `--dbd-cache-dir`,
+  with offline mode preventing network refreshes. No standalone cache command
+  is exposed.
 
 ## Engine
 
-The engine owns CASC storage opening, product/install discovery, active
-build metadata (`codeName`, `buildNumber`, product, branch, locale), path and
-FileDataID lookup, verified availability checks, byte-range reads, and file
-extraction. Path and FileDataID lookups feed the same typed file handle so that
-`read`, `verify`, `extract`, `find --verify`/only-available, `grep`, and slicing
-agree on whether a file is present in the active build.
+The engine owns CASC storage opening, product/install discovery, active build
+metadata (`codeName`, `buildNumber`, product, branch, locale), path and
+FileDataID lookup, availability checks, partial local reads that retain
+completeness status, safe extraction, and codec inputs. Path and FileDataID lookups feed the same
+storage abstraction so `read`, `verify`, `extract`, `find`, `grep`, and `db2`
+agree on the active build and local availability.
 
 ### Verified engine spike (2026-12-24)
 
@@ -83,29 +86,37 @@ for both roots and parsed keys were malformed. This rejects `casc-storage`
 claim about other layouts.
 
 **Spike conclusion:** do not use `cascette-rs` as the native backend for
-`wow`/`wowf`. The selected fallback is the official Ladislav Zezula CascLib
+`wow`/`wowf`. The selected backend is the official Ladislav Zezula CascLib
 (pinned upstream commit
-`52f2edcfad3bf8ba5d88154ae6a1b79348fbe779`) built and statically linked with its
-MSVC/CMake toolchain. The fallback is scoped narrowly to the CASC storage
-operations needed by `wow-casc`.
+`52f2edcfad3bf8ba5d88154ae6a1b79348fbe779`) built and statically linked through
+its CMake build. The vendor tree is kept to the storage operations `wow-casc`
+needs and is recorded in [THIRD_PARTY](THIRD_PARTY.md).
 
-**Still pending verification:** CascLib build proof and final platform
-support, dual-client end-to-end smoke results (including products wow 71586 /
-wowf 71619, branches such as `forever`/`wowf`, locales `enUS`/`zhCN`, and
-FileDataID behavior), index/open and read-path measurements, known limitations,
-and the complete vendored-source/license inventory in
-[THIRD_PARTY](THIRD_PARTY.md). Until those records exist, the engine choice is a
-spike-backed fallback, not a claim that all engine gates pass.
+CascLib-backed probes have read complete `wow` build 71586 DB2 payloads in
+`enUS` (FileDataID 1349477, 133,219 bytes) and `zhCN` (130,211 bytes), and
+9,736-byte `enUS` / 9,505-byte `zhCN` WDC5 prefixes for `wowf` build 71619.
+The full-size read call reports success with those short local prefixes when
+the tail is locally unavailable; DB2 decoding carries `complete: false` with a
+warning, and raw read/verify must not be described as reading the full file.
+Locale selection was exercised with masks for `enUS` (2) and `zhCN` (64). This
+is engine/probe evidence; full application gates remain tracked in
+[VALIDATION](VALIDATION.md).
 
 ## Product, branch, and locale selection
 
 A WoW `Data` directory can contain metadata for multiple products and branches.
-The CLI and MCP resolve the active product and branch before path search/read
-operations so that results and `buildNumber` provenance describe one client
-build. Selection aliases (such as the legacy retail/mainline naming and the
-`forever`/`wowf` branch pairing) are normalized by one shared resolver.
-Locale selection follows the same explicit-resolution path and is reported in
-metadata when it affects lookup.
+`products` reads `.build.info` beside the data root and reports product,
+version, build number, and locales. CLI/MCP requests resolve one product,
+branch, and locale before lookup so results and `buildNumber` provenance
+describe one client build.
+
+Branch aliases normalize to canonical values (`mainline`, `ptr`, `classic`,
+`vanilla`, `tbc`, `wrath`, `cata`, `mists`, `forever`); `forever`, `wowf`, and
+`camelot` normalize to `forever`. When `--product` is omitted it is inferred
+from the branch (`forever` → `wowf`, `ptr` → `wowt`, `vanilla` →
+`wow_classic_era`, other Classic branches → `wow_classic`, otherwise `wow`).
+Locale lookup is explicit and rejects unknown values rather than falling back
+silently.
 
 `buildNumber` is part of every evidence record: Blizzard can move, replace, or
 remove CASC resources between builds, so a path or hash without its build is
@@ -114,64 +125,82 @@ incomplete provenance.
 ## Search and verification
 
 The listfile is an index of names collected across products and versions, not
-proof that the active build contains a file. Therefore:
+proof that the active build contains a file. `wow-casc` therefore separates
+three levels:
 
-1. A listfile lookup yields **candidates** (`available`/size may be null).
-2. Branch/product/locale filters narrow candidates conservatively.
-3. Lazy loading keeps the listfile out of commands that do not need names.
-4. `verify`/`--only-available` checks readability against the active CASC
-   storage and reports the result for returned candidates only.
-5. An exact `read` is the strongest verification of content and provenance.
+1. **Listfile candidate.** `find` returns matching names by default. A listfile
+   match alone does not prove readability.
+2. **CLI metadata check.** `find --verify` and `find --only-available` open
+   metadata and obtain size without content decompression; responses label
+   verification `metadata`. `--only-available` keeps entries passing that
+   metadata check.
+3. **Content read.** Standalone `verify` reads content and reports
+   `verification: "readable"` only on success. MCP `casc_find` with
+   `verify: true` also performs content-read verification (reporting legacy
+   readable/unreadable labels and `verification.method: "content"`). An exact
+   `read` is the strongest content evidence.
 
-`grep` applies to text content and reports path, build, and match locations;
-it must not turn listfile candidates into claimed-readable files without
-checking the storage. Large binary data is never emitted as base64 by the CLI.
+Listfile loading is lazy (only name-based operations need it); `grep` scans
+readable text content, skips binaries, and bounds match/context output. None of
+these paths recovers encryption keys or bypasses locally unavailable sections.
 
 ## Extraction and safety
 
 Extraction accepts explicit paths/FileDataIDs or a manifest, preserves
-CASC-relative directory structure, and rejects absolute paths, `..`, drive or
-stream qualifiers, and other output-directory escapes. Existing outputs are
-protected unless overwrite is explicitly requested. Links/junctions that could
-redirect an output outside the chosen directory are rejected. All requested
-files are reported, and any failure produces a nonzero exit code.
+CASC-relative directory structure (FileDataIDs use `fdid/<id>`), and rejects
+absolute paths, `..`, drive or stream qualifiers, and other output-directory
+escapes. Existing outputs are protected unless `--force` is supplied. Output
+operations reject links/junctions (and non-regular existing targets) that could
+redirect or block writes; daemon and standalone execution share the same
+safety checks. All requested files are reported, and any failure produces a
+nonzero exit code.
 
 ## Built-in MCP compatibility
 
-The MCP adapter preserves the legacy four tools and their core semantics:
+The MCP adapter preserves the four legacy tools and adds four v2 tools over the
+same storage handle:
 
 | Tool | Inputs | Core behavior |
 | --- | --- | --- |
-| `casc_open` | `storagePath` | Opens CASC storage and returns a handle plus build/install metadata. |
-| `casc_find` | `handleId`, `mask`, optional listfile, branch/flavor aliases, `maxResults`, `verify` | Finds candidates (default 200, max 1000), with pagination and candidate/verification metadata. |
+| `casc_open` | `storagePath` | Opens CASC storage; optional `product`/`locale`; returns handle, build/install metadata, TTL, hints. |
+| `casc_find` | `handleId`, `mask`, optional listfile, branch/flavor aliases, `maxResults`, `verify` | Finds candidates (default 200, max 1000). With `verify: true`, performs content-read verification with readable/unreadable metadata. |
 | `casc_read` | `handleId`, `filePath` | Returns UTF-8 text or base64 binary. Legacy bounds remain 100 KiB text and 500 KiB binary with truncation metadata. |
-| `casc_close` | `handleId` | Closes the handle; repeated close reports `closed: false`. |
+| `casc_close` | `handleId` | Closes the handle; repeated close/expired handle reports `closed: false`. |
+| `casc_info` | `handleId` | Returns handle storage/build metadata. |
+| `casc_grep` | `handleId`, `pattern` | Text search with optional mask, listfile, context, maxMatches, caseSensitive, literal. |
+| `casc_db2` | `handleId` | Decodes DB2 with optional path/fdid/table/listfile/dbd cache/limit/filter/offline. |
+| `casc_extract` | `handleId`, `outputDir` | Extracts optional paths/fdids with listfile/force using shared safety rules. |
 
 Handles expire after 10 minutes of inactivity and release the underlying CASC
-session. Additive fields are allowed in compatible responses; new v2
-capabilities such as FileDataID reads, codecs, and daemon management are
-documented from the built binary's actual MCP tool list and CLI help.
+session. `casc_read` retains the legacy base64 response and truncation behavior
+for compatibility; the CLI is the full-binary output path. Additive fields and
+tools remain compatible with v1 callers.
 
 ## Codecs
 
-- **BLP to PNG:** decodes a CASC BLP texture into a PNG output file.
-- **DB2 to JSON:** exports DB2 rows to JSON, optionally using a DBD schema for
-  named fields.
-- **DBD:** loads DBD definitions from an explicit file or the offline cache.
+- **BLP to PNG:** `blp` (and `read --convert png`) decodes BLP2 direct
+  paletted/BGRA/DXT1/DXT3/DXT5 textures to PNG files. Unsupported variants fail
+  rather than emitting guessed pixels.
+- **DB2 to JSON:** `db2` decodes WDC4/WDC5 tables using a named DBD schema,
+  with optional typed exact `Field=Value` filters (repeated predicates ANDed),
+  row limits, and explicit offline/cache controls. Missing schemas fail.
+- **Incomplete local files:** DB2 reads stop at inaccessible sections and
+  return `complete: false` plus a warning with only accessible records. No key
+  recovery or cryptographic bypass is implemented.
 
 Raw `read`/`extract` remain byte-exact; codecs are separate derived operations
-with their own outputs and cache entries. **Pending evidence:** final codec
-options, supported BLP/DB2 variants, DBD lookup order, and error behavior from
-the codec worker's verified runs.
+with their own outputs and bounded offline-capable caches.
 
 ## Platform and build model
 
-Release builds are produced for supported Windows, Linux, and macOS targets
-from the Cargo project. Offline unit tests exercise parsing, filtering, path
-safety, protocol conversion, codecs, and cache logic without a WoW install;
-live dual-client smoke tests are separate evidence. The public CI workflow
-fetches locked dependencies, runs Cargo unit tests with `--offline`, and builds
-release binaries; CI does not claim live-client coverage it did not run.
+The workspace builds `wow-casc` with the statically linked CascLib engine via
+CMake/MSVC on Windows and target-specific CMake wiring on Unix. Offline unit and
+protocol tests exercise parsing, filtering, path safety, output races, codecs,
+IPC/daemon lifecycle, and MCP JSON-RPC without a live WoW install. The CI
+workflow fetches locked dependencies, runs Cargo tests with `--offline`, builds
+release binaries on Windows, Linux, and macOS, and uploads each binary with its
+license/notice files. Hosted CI and Unix runtime execution are recorded only
+if actually run; local Unix runtime may remain unverified on a Windows host.
 
 ## References
 

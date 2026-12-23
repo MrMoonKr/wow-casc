@@ -144,11 +144,14 @@ unbounded background process is undesirable for isolation and cleanup.
 Use a current-user local daemon over a user-scoped IPC endpoint (Windows named
 pipe or Unix domain socket) that exits after 5 minutes without requests.
 Provide `--no-daemon` for callers that bypass it, plus `daemon status` and
-`daemon stop` so users can inspect and terminate it explicitly. IPC frames,
-requests, and startup are bounded; peer identity/permissions and stale endpoint
-recovery are checked before serving. Default CLI behavior uses the daemon when
-beneficial. The MCP server runs its own stdio session with handle-scoped
-storage and a 10-minute handle TTL; it does not use the CLI daemon.
+`daemon stop` so users can inspect and terminate it explicitly. The daemon
+retains one parsed listfile as an immutable bounded in-memory snapshot keyed by
+file identity/freshness, reusing it across distinct queries and invalidating it
+when the file changes. IPC frames, requests, and startup are bounded; peer
+identity/permissions and stale endpoint recovery are checked before serving.
+Default CLI behavior uses the daemon when beneficial. The MCP server runs its
+own stdio session with handle-scoped storage and a 10-minute handle TTL; it
+does not use the CLI daemon.
 
 ### Alternatives considered
 
@@ -260,21 +263,31 @@ decoded forms for textures and database tables.
 
 ### Decision
 
-`read` and `extract` write original bytes unchanged. Provide explicit codec
-operations with their own outputs: `blp`/`read --convert png` decodes BLP2
-direct paletted/BGRA/DXT1/DXT3/DXT5 textures to PNG; `db2` decodes WDC4/WDC5
-tables to JSON using a named DBD schema (optional exact `Field=Value` filters,
-ANDed, and a row limit). Unsupported BLP/DB2 variants and missing schemas fail
-rather than producing guessed output. When a local DB2 is incomplete (for
-example some `wowf` tables), expose `complete: false` and a warning and return
-only accessible records; never recover keys or bypass inaccessible sections.
+`read` and `extract` write original bytes unchanged by default. Explicit codec
+operations provide derived outputs: `blp`/`read --convert png` and
+`extract --convert png` (suffix-preserving `.png` naming, derived hashes,
+per-entry failures) decode BLP2 direct paletted/BGRA/DXT1/DXT3/DXT5 textures
+to PNG; `db2` decodes WDC4/WDC5
+tables to JSON with optional named DBD schemas, exact `Field=Value` filters
+(ANDed), and a row limit. Named DBD schemas yield typed/named localized fields
+and are required for sparse records; when a schema is unavailable, normal
+tables fall back to bounded generic raw `field_N` columns with explicit
+`schemaSource`/`schemaAvailable`/`fieldStorage` metadata and a warning, with no
+semantic type guessing. Unsupported BLP/DB2 variants and sparse records without
+a schema fail rather than producing guessed output. When a local DB2 is
+incomplete (for example some `wowf` tables), expose `complete: false` and a
+warning and return only accessible records; never recover keys or bypass
+inaccessible sections.
 
 ### Alternatives considered
 
 - **Auto-decode binary formats during read.** Rejected: loses byte fidelity and
   surprises callers expecting the CASC payload.
-- **Decode DB2 without a named schema.** Rejected: field names/types would be
-  guessed and unreliable across builds.
+- **Fail all DB2 decoding when no DBD is available.** Rejected: blocks offline
+  inspection of normal tables; a bounded untyped fallback with explicit labels
+  is more useful and does not pretend semantic typing.
+- **Guess semantic types for generic columns.** Rejected: incorrect for
+  localized/string/float encodings; generic output stays raw and explicit.
 - **Shell out to external converters.** Rejected: breaks the single-binary
   offline model.
 
@@ -284,6 +297,8 @@ only accessible records; never recover keys or bypass inaccessible sections.
   dedicated validation.
 - Incomplete local payloads must be reported honestly; partial decodes are not
   evidence of complete data or key recovery.
+- Generic output is explicitly untyped and separate from named-DBD acceptance;
+  sparse generic input is rejected until a schema is supplied.
 
 ## D8: Make cache and offline behavior explicit
 

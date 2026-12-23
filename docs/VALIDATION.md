@@ -24,24 +24,25 @@ blocked when evidence is unavailable.
 
 ## Environment record
 
-Observed for the local release-candidate run; fill remaining fields as each
-gate runs:
+Observed for the final combined candidate and historical runs; fill remaining
+fields as each independent gate runs:
 
 | Field | Value |
 | --- | --- |
 | `wow-casc` version | 2.0.0 |
+| Final combined candidate | commit `172cdbf0c4206a51d4b1980741a400fed33fbc3e`; Windows release SHA-256 `2CDBB645D26762AEB1EF6A69F41A402DAE39B5816AF673FC3C46D36141C773CC` |
 | Rust/toolchain version | rustc 1.100.1 (`20ddd0171`, 2026-11-25), cargo 1.100.1 |
 | OS / architecture | Windows x64 locally; Linux/macOS local runtime unverified, hosted CI not run |
 | Storage fixture (`<WoW>/Data`) | Local WoW installation; products `wow` build 71586 and `wowf` build 71619 |
-| Client builds (product/branch/locale) | Engineering probes: `wow` 71586 / `wowf` 71619, `enUS` and `zhCN`; full Gate 2 run separately recorded |
+| Client builds (product/branch/locale) | `wow` 71586 / `wowf` 71619, `enUS` and `zhCN`; full independent Gate 2 report pending |
 | Listfile source/version | `community-listfile.csv` (156,791,961 bytes; SHA-256 `87DA20F122FC27AF8C305CAEE0610C5FD8A9D91E0CF17B4290E8D3AB5F5B5442`; 2,320,768 non-empty rows); local copy or fixed official download |
-| Cache state (cold/warm, offline) | Gate 1 offline; Gate 3 cold/warm benchmark pending |
+| Cache state (cold/warm, offline) | Gate 3 cold/warm benchmark pending; offline paths covered in tests/evidence |
 
 ## Five mission evidence gates
 
 ### Gate 1 — Offline unit and protocol tests
 
-**Status:** Passed (54/54 tests) at commit `b83965e`
+**Status:** Pending final combined-freeze rerun (historical pass at `b83965e`)
 
 **Command:**
 
@@ -50,14 +51,20 @@ cargo fetch --locked   # fetch locked dependencies once
 cargo test --workspace --locked --offline
 ```
 
-**Observed result:** Run on Windows x64 with rustc/cargo 1.100.1 at commit
-`b83965e` with CARGO_TARGET_DIR/TEMP/TMP scoped to a task scratch directory.
-Result: **54 passed, 0 failed, 0 ignored**: root library 8, root main 4, CLI
-integration 6, codecs 20, IPC unit 13, IPC transport integration 3; doc-tests
-0. Tests ran `--workspace --locked --offline` without live WoW storage. This
-covers CLI parsing, listfile/branch/locale/path safety, codecs, daemon
-lifecycle/IPC, MCP JSON-RPC, and malformed input. The same offline test is
-configured in `.github/workflows/ci.yml`; hosted CI execution is not claimed.
+**Historical observed result (`b83965e`):** Run on Windows x64 with
+rustc/cargo 1.100.1 at commit `b83965e` with CARGO_TARGET_DIR/TEMP/TMP scoped
+to a task scratch directory. Result: **54 passed, 0 failed, 0 ignored**: root
+library 8, root main 4, CLI integration 6, codecs 20, IPC unit 13, IPC
+transport integration 3; doc-tests 0. Tests ran `--workspace --locked
+--offline` without live WoW storage. This covers CLI parsing,
+listfile/branch/locale/path safety, codecs, daemon lifecycle/IPC, MCP JSON-RPC,
+and malformed input. The same offline test is configured in
+`.github/workflows/ci.yml`; hosted CI execution is not claimed.
+
+**Final combined commit `172cdbf`:** owner reports 61 workspace tests plus
+clippy/fmt pass; the independent Gate 1 rerun on this final commit is pending
+and must be recorded below when reported. The `b83965e` 54-test run is retained
+as historical evidence only, not as the final-freeze result.
 
 ### Gate 2 — Live dual-client CASC smoke
 
@@ -209,4 +216,5 @@ observation; supersede it with a new entry and explain changed conditions.
 | 2026-12-24 | Engine-only smoke (informational, partial) | `cargo test -p wow-casc --lib --offline --locked` against live roots | 2 library tests passed. `wow`/enUS build 71586 FileDataID 1349477: 133,219 bytes complete; `wow`/zhCN: 130,211 bytes complete; `wowf` build 71619 enUS/zhCN: 8,192-byte incomplete prefix with WDC5 signature. Engine-only; no CLI/MCP/security/daemon gate claimed. |
 | 2026-12-24 | Engine probe update (informational, partial) | `cargo test --offline` in isolated probe target; ordinary `CascReadFile` retries smaller reads until first unreadable byte | `wow` 71586 `enUS` 133,219 / `zhCN` 130,211 bytes complete; `wowf` 71619 `enUS` 9,736 / `zhCN` 9,505 bytes incomplete; FileDataID 1349477 WDC5; locale masks 2/64, flags 3. No key recovery/bypass. Still engine-only, no release gate claimed. |
 | 2026-12-24 | Engine probe mechanism clarification | Later full-size read evidence supersedes the earlier retry description | A single full-size `CascReadFile` returns success with the short local prefix (9,736/9,505 bytes) when the tail is locally unavailable. Public ordinary `read`/`verify` require complete reads and treat such payloads as errors; only DB2 explicitly permits accessible-prefix decoding and maps it to `complete:false` with a warning. |
-| 2026-12-24 | Gate 1 — offline unit/protocol tests | `cargo fetch --locked` once; `cargo test --workspace --locked --offline` at commit `b83965e` (Windows x64, Rust 1.100.1, scratch-scoped target/temp) | **PASS**: 54 passed, 0 failed, 0 ignored (root lib 8, main 4, CLI 6, codecs 20, IPC unit 13, IPC transport 3). |
+| 2026-12-24 | Gate 1 — offline unit/protocol tests (historical) | `cargo fetch --locked` once; `cargo test --workspace --locked --offline` at commit `b83965e` (Windows x64, Rust 1.100.1, scratch-scoped target/temp) | **PASS at b83965e**: 54 passed, 0 failed, 0 ignored (root lib 8, main 4, CLI 6, codecs 20, IPC unit 13, IPC transport 3). |
+| 2026-12-24 | Final combined candidate freeze | Commit `172cdbf0c4206a51d4b1980741a400fed33fbc3e`; Windows release SHA-256 `2CDBB645D26762AEB1EF6A69F41A402DAE39B5816AF673FC3C46D36141C773CC` | Owner reports 61 workspace tests plus clippy/fmt and generic-DB2/PNG smokes. Independent Gate 1/Gate 2 reruns, Gate 3 benchmark, and Gate 4 reviews pending; no final gate claimed. |

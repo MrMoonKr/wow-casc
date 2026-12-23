@@ -45,13 +45,16 @@ safety code. The CLI and MCP do not invoke each other.
   requests/tool failures return protocol or tool errors without requiring a
   restart.
 - **Daemon.** By default CASC operations use a current-user local daemon that
-  keeps storage metadata warm between short-lived CLI invocations. The IPC
-  endpoint is derived from the current OS user and namespace (Windows named
-  pipe or Unix domain socket) with bounded frames, request/startup deadlines,
-  peer checks, and stale-endpoint recovery. The daemon exits after 300 seconds
-  (5 minutes) without requests. `--no-daemon` runs one invocation in-process;
-  `daemon status` and `daemon stop` inspect or stop it. `products` and `mcp`
-  do not use the CLI daemon.
+  keeps storage metadata warm between short-lived CLI invocations. It retains
+  one parsed listfile as an immutable bounded anonymous-memory snapshot keyed
+  by file identity/freshness, reuses it across distinct queries, and
+  invalidates it when the source listfile changes (response caching is
+  additional). The IPC endpoint is derived from the current OS user and
+  namespace (Windows named pipe or Unix domain socket) with bounded frames,
+  request/startup deadlines, peer checks, and stale-endpoint recovery. The
+  daemon exits after 300 seconds (5 minutes) without requests. `--no-daemon`
+  runs one invocation in-process; `daemon status` and `daemon stop` inspect or
+  stop it. `products` and `mcp` do not use the CLI daemon.
 - **Cache.** Name lookups use an explicit `--listfile`, a local
   `community-listfile.csv` beside the storage root/current directory, or the
   cached community listfile in normal online mode; `--offline` forbids network
@@ -147,14 +150,18 @@ these paths recovers encryption keys or bypasses locally unavailable sections.
 
 ## Extraction and safety
 
-Extraction accepts explicit paths/FileDataIDs or a manifest, preserves
-CASC-relative directory structure (FileDataIDs use `fdid/<id>`), and rejects
-absolute paths, `..`, drive or stream qualifiers, and other output-directory
-escapes. Existing outputs are protected unless `--force` is supplied. Output
-operations reject links/junctions (and non-regular existing targets) that could
-redirect or block writes; daemon and standalone execution share the same
-safety checks. All requested files are reported, and any failure produces a
-nonzero exit code.
+Extraction accepts explicit paths/FileDataIDs or a manifest and defaults to
+raw byte-exact output, preserving CASC-relative directory structure
+(FileDataIDs use `fdid/<id>`). With `--convert png`, each item is decoded as
+BLP2 to PNG, its validated output suffix becomes `.png` while preserving
+directories (`fdid/<id>.png` for FileDataIDs), derived size/hash are reported,
+and an unconvertible entry fails individually without aborting other entries.
+Extraction rejects absolute paths, `..`, drive or stream qualifiers, and other
+output-directory escapes. Existing outputs are protected unless `--force` is
+supplied. Output operations reject links/junctions (and non-regular existing
+targets) that could redirect or block writes; daemon and standalone execution
+share the same safety checks. All requested files are reported, and any failure
+produces a nonzero exit code.
 
 ## Built-in MCP compatibility
 
@@ -170,7 +177,7 @@ same storage handle:
 | `casc_info` | `handleId` | Returns handle storage/build metadata. |
 | `casc_grep` | `handleId`, `pattern` | Text search with optional mask, listfile, context, maxMatches, caseSensitive, literal. |
 | `casc_db2` | `handleId` | Decodes DB2 with optional path/fdid/table/listfile/dbd cache/limit/filter/offline. |
-| `casc_extract` | `handleId`, `outputDir` | Extracts optional paths/fdids with listfile/force using shared safety rules. |
+| `casc_extract` | `handleId`, `outputDir` | Extracts optional paths/fdids with listfile/force and optional `convert: "png"` using shared naming/safety rules. |
 
 Handles expire after 10 minutes of inactivity and release the underlying CASC
 session. `casc_read` retains the legacy base64 response and truncation behavior
@@ -182,15 +189,23 @@ tools remain compatible with v1 callers.
 - **BLP to PNG:** `blp` (and `read --convert png`) decodes BLP2 direct
   paletted/BGRA/DXT1/DXT3/DXT5 textures to PNG files. Unsupported variants fail
   rather than emitting guessed pixels.
-- **DB2 to JSON:** `db2` decodes WDC4/WDC5 tables using a named DBD schema,
-  with optional typed exact `Field=Value` filters (repeated predicates ANDed),
-  row limits, and explicit offline/cache controls. Missing schemas fail.
+- **DB2 to JSON:** `db2` decodes WDC4/WDC5 tables with optional named DBD
+  schemas, exact `Field=Value` filters (repeated predicates ANDed), row limits,
+  and explicit offline/cache controls. A named DBD yields typed/named fields
+  (`schemaSource: "dbd"`, `schemaAvailable: true`) and is required for
+  localized semantics and sparse records. When a schema is unavailable (no
+  table/DBD, offline cache miss, failed fetch), normal tables fall back to
+  bounded generic decoding with raw `field_N` columns, `schemaSource:
+  "generic"`, `schemaAvailable: false`, `fieldStorage` metadata, and a warning
+  without semantic type guessing; sparse generic records fail explicitly.
 - **Incomplete local files:** DB2 reads stop at inaccessible sections and
-  return `complete: false` plus a warning with only accessible records. No key
-  recovery or cryptographic bypass is implemented.
+  return `complete: false` plus a warning with only accessible records; schema
+  warnings are independent of completeness. No key recovery or cryptographic
+  bypass is implemented.
 
-Raw `read`/`extract` remain byte-exact; codecs are separate derived operations
-with their own outputs and bounded offline-capable caches.
+Raw `read`/`extract` remain byte-exact by default; explicit conversions
+(`read --convert png`, `blp`, `extract --convert png`, and `db2`) are derived
+operations with their own outputs and bounded offline-capable caches.
 
 ## Platform and build model
 

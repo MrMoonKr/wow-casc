@@ -273,12 +273,20 @@ wow-casc extract --storage '<WoW>/Data' \
 
 wow-casc extract --storage '<WoW>/Data' \
   --manifest '<paths.txt>' --output-dir '<dir>' [--force] --json
+
+wow-casc extract --storage '<WoW>/Data' \
+  --fdid <fdid> --output-dir '<dir>' --convert png --json
 ```
 
 Use repeated `--path` and/or `--fdid`, or `--manifest` with one path per line.
-Blank lines and lines beginning with `#` are ignored. CASC-relative paths are
-preserved; FileDataID extractions are placed under `fdid/<id>`. Absolute paths,
-`..`, drive/stream qualifiers, and other output-directory escapes are rejected;
+Blank lines and lines beginning with `#` are ignored. By default raw bytes are
+extracted unchanged; CASC-relative paths are preserved and FileDataID
+extractions are placed under `fdid/<id>`. With `--convert png`, each item is
+decoded as BLP2 to PNG, its validated output suffix is changed to `.png`
+(preserving directories; FileDataIDs use `fdid/<id>.png`), and per-entry
+metadata reports the derived `size` and `sha256`; an unconvertible item fails
+only that entry while others may still extract. Absolute paths, `..`,
+drive/stream qualifiers, and other output-directory escapes are rejected;
 links/junctions that could redirect output outside the directory are rejected.
 Existing outputs require `--force`. Every requested entry is reported, and any
 failure produces a nonzero exit code.
@@ -319,22 +327,35 @@ wow-casc db2 --storage '<WoW>/Data' \
   --dbd-cache-dir './dbd-cache' --json
 ```
 
-- `--path` or `--fdid` selects the DB2 payload; `--table` names the DBD schema.
-  It is inferred from a `.db2` filename stem or known FileDataIDs when
-  possible; otherwise `--table` is required.
+- `--path` or `--fdid` selects the DB2 payload; `--table` optionally names the
+  DBD schema. The table name is inferred from a `.db2` filename stem or known
+  FileDataIDs when possible; an unknown FileDataID with no `--table` uses the
+  generic path and labels `data.table` as `FDID_<id>`.
+- When a named DBD schema is available, fields use its typed/named definitions
+  and localized values (for example Chinese `Map` names); output labels
+  `schemaSource: "dbd"` and `schemaAvailable: true`. Localized semantics
+  require this named DBD path.
+- For normal WDC4/WDC5 tables, a missing table, missing/failed DBD fetch, or
+  `--offline` cache miss falls back to generic bounded decoding: raw
+  `field_N` columns with `schemaSource: "generic"`, `schemaAvailable: false`,
+  `fieldStorage` metadata, and a warning; it does not guess semantic types.
+  Sparse records without a DBD cannot be located safely and fail explicitly
+  instead of guessing.
 - `--filter 'Field=Value'` may be repeated; predicates are ANDed and match
-  typed fields exactly. `--limit <n>` caps returned rows; the decoder still
-  validates the input before applying the output limit.
-- Only WDC4/WDC5 are supported. A named DBD schema is required; missing schemas
-  fail. `--dbd-cache-dir <dir>` selects the bounded schema cache (DBD files up
-  to 8 MiB); `--listfile <file>` can recover a path's FileDataID. Decoding is
-  bounded to 256 MiB input and a 64 MiB decoded-string/key budget.
-- `--offline` forbids network schema download and uses cache/explicit inputs.
+  fields exactly. `--limit <n>` caps returned rows; the decoder still validates
+  the input before applying the output limit.
+- Only WDC4/WDC5 are supported. `--dbd-cache-dir <dir>` selects the bounded
+  schema cache (DBD files up to 8 MiB); `--listfile <file>` can recover a
+  path's FileDataID. Decoding is bounded to 256 MiB input and a 64 MiB
+  decoded-string/key budget.
+- `--offline` forbids network schema download and uses cache/explicit inputs or
+  the generic fallback.
 - Output includes `buildNumber`, `product`, `locale`, `complete`, optional
   `warning`, and decoded `data`. When a locally stored DB2 is incomplete (for
   example some `wowf` tables), `complete` is `false`, accessible records are
-  returned, and a warning is emitted. The CLI never recovers encryption keys
-  or claims inaccessible sections were decoded.
+  returned, and a warning is emitted. Schema-fallback and incomplete-section
+  warnings are independent. The CLI never recovers encryption keys or claims
+  inaccessible sections were decoded.
 
 ### Daemon, `status`, and `stop`
 
@@ -345,7 +366,10 @@ wow-casc info --no-daemon --storage '<WoW>/Data' --json
 ```
 
 By default CLI operations use a current-user local daemon that keeps storage
-metadata warm between calls. The daemon exits after **5 minutes idle**.
+metadata warm between calls. It retains one parsed listfile as an immutable
+bounded in-memory snapshot keyed by file identity/freshness, reuses it across
+distinct queries, and invalidates it when the listfile changes (response
+caching is additional). The daemon exits after **5 minutes idle**.
 `--no-daemon` runs one invocation in-process. `daemon status` reports
 `{running, uptimeSeconds}`; `daemon stop` requests shutdown and reports
 `{stopped}`. The IPC endpoint is user-scoped (Windows named pipe or Unix domain
@@ -417,8 +441,8 @@ storage handle:
 | `casc_close` | `handleId` | Close a handle; repeated close or an expired handle reports `closed: false`. |
 | `casc_info` | `handleId` | Return build/product/locale/storage metadata for a handle. |
 | `casc_grep` | `handleId`, `pattern` | Text search with optional `mask`, `listfilePath`, `context`, `maxMatches`, `caseSensitive`, and `literal`. |
-| `casc_db2` | `handleId` | Decode DB2 with optional `path`, `fdid`, `table`, `listfilePath`, `dbdCacheDir`, `limit`, `filter`, and `offline`. |
-| `casc_extract` | `handleId`, `outputDir` | Extract optional `paths`/`fdids` with `listfilePath` and `force` using the same safe output rules. |
+| `casc_db2` | `handleId` | Decode DB2 with optional `path`, `fdid`, `table`, `listfilePath`, `dbdCacheDir`, `limit`, `filter`, and `offline`; uses the same named-DBD or generic fallback labels as the CLI. |
+| `casc_extract` | `handleId`, `outputDir` | Extract optional `paths`/`fdids` with `listfilePath`, `force`, and `convert` (`"png"`) using the same safe naming/output rules as the CLI. |
 
 MCP `casc_read` keeps the legacy base64 response mode and truncation bounds for
 protocol compatibility; use the CLI for full binary files. A listfile match in

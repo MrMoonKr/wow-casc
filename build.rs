@@ -19,7 +19,15 @@ fn main() {
         "-DCMAKE_BUILD_TYPE=Release",
     ]);
     if target_os == "windows" {
-        configure.args(["-G", "Visual Studio 17 2022", "-A", "x64"]);
+        configure.args([
+            "-G",
+            "Visual Studio 17 2022",
+            "-A",
+            "x64",
+            "-DCASC_UNICODE=ON",
+            "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW",
+            "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded",
+        ]);
     }
     let status = configure.status().expect("cmake configure CascLib");
     assert!(status.success(), "CascLib CMake configure failed");

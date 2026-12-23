@@ -12,10 +12,21 @@ use std::{
 use thiserror::Error;
 
 type Handle = *mut c_void;
+#[cfg(windows)]
+type NativeChar = u16;
+#[cfg(not(windows))]
+type NativeChar = c_char;
 const OPEN_BY_FILEID: u32 = 3;
 const STORAGE_LOCAL_COUNT: u32 = 0;
 const STORAGE_PRODUCT: u32 = 4;
 const INVALID_ID: u32 = u32::MAX;
+/// Maximum accepted listfile size. This matches the bounded download path.
+const MAX_LISTFILE_BYTES: u64 = 1024 * 1024 * 1024;
+/// Maximum accepted listfile rows. This bounds scan work and count arithmetic.
+const MAX_LISTFILE_ROWS: usize = 8_000_000;
+/// Maximum UTF-8 path bytes in one listfile row.
+const MAX_LISTFILE_PATH_BYTES: usize = 4096;
+const MAX_LISTFILE_LINE_BYTES: usize = MAX_LISTFILE_PATH_BYTES + 64;
 #[cfg(windows)]
 const FIND_NAME_LEN: usize = 260;
 #[cfg(not(windows))]
@@ -46,22 +57,22 @@ struct NativeProduct {
 #[repr(C)]
 struct OpenArgs {
     size: usize,
-    local: *const c_char,
-    code: *const c_char,
-    region: *const c_char,
+    local: *const NativeChar,
+    code: *const NativeChar,
+    region: *const NativeChar,
     progress: *mut c_void,
     progress_param: *mut c_void,
     product_cb: *mut c_void,
     product_param: *mut c_void,
     locale: u32,
     flags: u32,
-    build_key: *const c_char,
-    cdn: *const c_char,
+    build_key: *const NativeChar,
+    cdn: *const NativeChar,
 }
 
 unsafe extern "C" {
     fn CascOpenStorageEx(
-        path: *const c_char,
+        path: *const NativeChar,
         args: *mut OpenArgs,
         online: bool,
         out: *mut Handle,
@@ -88,7 +99,7 @@ unsafe extern "C" {
         storage: Handle,
         mask: *const c_char,
         data: *mut FindData,
-        listfile: *const c_char,
+        listfile: *const NativeChar,
     ) -> Handle;
     fn CascFindNextFile(find: Handle, data: *mut FindData) -> bool;
     fn CascFindClose(find: Handle) -> bool;
@@ -243,6 +254,8 @@ pub fn locale_mask(locale: Option<&str>) -> Result<(u32, String)> {
 }
 pub fn data_root(input: &Path) -> Result<PathBuf> {
     let input = fs::canonicalize(input).unwrap_or_else(|_| input.to_path_buf());
+    #[cfg(windows)]
+    let input = casc_storage_path(input);
     let name = input
         .file_name()
         .and_then(|s| s.to_str())
@@ -269,9 +282,55 @@ pub fn data_root(input: &Path) -> Result<PathBuf> {
 fn cstring(value: &str) -> Result<CString> {
     CString::new(value.as_bytes()).map_err(|_| Error::InvalidPath(value.to_owned()))
 }
-fn cstring_path(path: &Path) -> Result<CString> {
-    CString::new(path.to_string_lossy().as_bytes())
+#[cfg(windows)]
+fn native_path(path: &Path) -> Result<Vec<NativeChar>> {
+    use std::os::windows::ffi::OsStrExt;
+    let mut value: Vec<NativeChar> = path.as_os_str().encode_wide().collect();
+    if value.contains(&0) {
+        return Err(Error::InvalidPath(path.display().to_string()));
+    }
+    value.push(0);
+    Ok(value)
+}
+#[cfg(not(windows))]
+fn native_path(path: &Path) -> Result<CString> {
+    use std::os::unix::ffi::OsStrExt;
+    CString::new(path.as_os_str().as_bytes())
         .map_err(|_| Error::InvalidPath(path.display().to_string()))
+}
+#[cfg(windows)]
+fn native_text(value: &str) -> Result<Vec<NativeChar>> {
+    use std::os::windows::ffi::OsStrExt;
+    let mut chars: Vec<NativeChar> = std::ffi::OsStr::new(value).encode_wide().collect();
+    if chars.contains(&0) {
+        return Err(Error::InvalidPath(value.to_owned()));
+    }
+    chars.push(0);
+    Ok(chars)
+}
+#[cfg(not(windows))]
+fn native_text(value: &str) -> Result<CString> {
+    CString::new(value.as_bytes()).map_err(|_| Error::InvalidPath(value.to_owned()))
+}
+#[cfg(windows)]
+fn casc_storage_path(path: PathBuf) -> PathBuf {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let prefix: Vec<u16> = r"\\?\".encode_utf16().collect();
+    let unc: Vec<u16> = r"\\?\UNC\".encode_utf16().collect();
+    if wide.starts_with(&unc) {
+        let mut normal = vec![b'\\' as u16, b'\\' as u16];
+        normal.extend_from_slice(&wide[unc.len()..]);
+        PathBuf::from(std::ffi::OsString::from_wide(&normal))
+    } else if wide.starts_with(&prefix)
+        && wide.len() > 6
+        && wide[5] == b':' as u16
+        && wide[6] == b'\\' as u16
+    {
+        PathBuf::from(std::ffi::OsString::from_wide(&wide[prefix.len()..]))
+    } else {
+        path
+    }
 }
 fn cstr(bytes: &[c_char]) -> Result<String> {
     let n = bytes
@@ -296,8 +355,8 @@ impl Storage {
             return Err(Error::InvalidPath(format!("unsupported product {product}")));
         }
         let (locale_value, locale_name) = locale_mask(locale)?;
-        let root_c = cstring_path(&root)?;
-        let product_c = cstring(product)?;
+        let root_c = native_path(&root)?;
+        let product_c = native_text(product)?;
         let mut args = OpenArgs {
             size: std::mem::size_of::<OpenArgs>(),
             local: ptr::null(),
@@ -483,7 +542,7 @@ impl Storage {
         max: usize,
     ) -> Result<Vec<Entry>> {
         let mask = cstring(mask)?;
-        let listfile = listfile.map(cstring_path).transpose()?;
+        let listfile = listfile.map(native_path).transpose()?;
         let listfile_ptr = listfile
             .as_ref()
             .map_or(ptr::null(), |value| value.as_ptr());
@@ -617,11 +676,149 @@ pub fn wildcard_match(mask: &str, value: &str) -> bool {
     p == pattern.len()
 }
 fn parse_listfile_row(line: &[u8]) -> Option<(u32, &str)> {
+    if line.len() > MAX_LISTFILE_LINE_BYTES {
+        return None;
+    }
     let line = std::str::from_utf8(line).ok()?.trim();
     let (id, path) = line.split_once(';')?;
     let id = id.trim().parse().ok()?;
     let path = path.trim();
-    (!path.is_empty()).then_some((id, path))
+    (path.len() <= MAX_LISTFILE_PATH_BYTES && !path.is_empty()).then_some((id, path))
+}
+
+fn listfile_chunk_matches(
+    mmap: &Mmap,
+    start: usize,
+    end: usize,
+    mask: &str,
+    branch: Option<&str>,
+    retain: usize,
+) -> (usize, Vec<(u32, String)>) {
+    let mut total = 0;
+    let mut selected = Vec::with_capacity(retain.min(1024));
+    let mut line_start = start;
+    for newline in memchr_iter(b'\n', &mmap[start..end]) {
+        let line_end = start + newline;
+        if let Some((id, path)) = parse_listfile_row(&mmap[line_start..line_end])
+            && wildcard_match(mask, path)
+            && branch_match(path, branch)
+        {
+            total += 1;
+            if selected.len() < retain {
+                selected.push((id, path.to_owned()));
+            }
+        }
+        line_start = line_end + 1;
+    }
+    if line_start < end
+        && let Some((id, path)) = parse_listfile_row(&mmap[line_start..end])
+        && wildcard_match(mask, path)
+        && branch_match(path, branch)
+    {
+        total += 1;
+        if selected.len() < retain {
+            selected.push((id, path.to_owned()));
+        }
+    }
+    (total, selected)
+}
+/// Visits matches in file order in batches of at most eight. Returning false stops delivery.
+/// The returned total still counts all matching rows.
+pub fn visit_listfile_batches<F>(
+    path: &Path,
+    mask: &str,
+    branch: Option<&str>,
+    mut visitor: F,
+) -> Result<usize>
+where
+    F: FnMut(Vec<Entry>) -> bool,
+{
+    let file = File::open(path)?;
+    let file_len = file.metadata()?.len();
+    if file_len > MAX_LISTFILE_BYTES {
+        return Err(Error::InvalidPath(format!(
+            "listfile exceeds {} byte limit",
+            MAX_LISTFILE_BYTES
+        )));
+    }
+    let mmap = unsafe { Mmap::map(&file)? };
+    let mut row_count = 0usize;
+    let mut line_start = 0usize;
+    for newline in memchr_iter(b'\n', &mmap) {
+        if newline.saturating_sub(line_start) > MAX_LISTFILE_LINE_BYTES {
+            return Err(Error::InvalidPath(
+                "listfile row exceeds path/line limit".into(),
+            ));
+        }
+        row_count += 1;
+        if row_count > MAX_LISTFILE_ROWS {
+            return Err(Error::InvalidPath("listfile exceeds row limit".into()));
+        }
+        line_start = newline + 1;
+    }
+    if line_start < mmap.len() {
+        if mmap.len() - line_start > MAX_LISTFILE_LINE_BYTES {
+            return Err(Error::InvalidPath(
+                "listfile row exceeds path/line limit".into(),
+            ));
+        }
+        row_count += 1;
+        if row_count > MAX_LISTFILE_ROWS {
+            return Err(Error::InvalidPath("listfile exceeds row limit".into()));
+        }
+    }
+    let chunk_count = rayon::current_num_threads()
+        .saturating_mul(4)
+        .clamp(1, 64)
+        .min(row_count.max(1));
+    let target_bytes = (mmap.len() / chunk_count).max(1);
+    let mut next_target = target_bytes;
+    let mut chunk_start = 0usize;
+    let mut chunks = Vec::with_capacity(chunk_count);
+    for newline in memchr_iter(b'\n', &mmap) {
+        let next = newline + 1;
+        if next >= next_target && chunk_start < next {
+            chunks.push((chunk_start, next));
+            chunk_start = next;
+            next_target = chunk_start.saturating_add(target_bytes);
+        }
+    }
+    if chunk_start < mmap.len() {
+        chunks.push((chunk_start, mmap.len()));
+    }
+    let counts: Vec<usize> = chunks
+        .par_iter()
+        .map(|(start, end)| listfile_chunk_matches(&mmap, *start, *end, mask, branch, 0).0)
+        .collect();
+    let total = counts.iter().sum();
+    let mut batch = Vec::with_capacity(8);
+    let mut deliver = true;
+    for line in mmap.split(|byte| *byte == b'\n') {
+        if !deliver {
+            break;
+        }
+        if let Some((id, path)) = parse_listfile_row(line)
+            && wildcard_match(mask, path)
+            && branch_match(path, branch)
+        {
+            batch.push(Entry {
+                path: path.to_owned(),
+                file_data_id: Some(id),
+                size: None,
+                available: None,
+                locale_flags: None,
+                source: "listfile",
+                verification: None,
+            });
+            if batch.len() == 8 {
+                deliver = visitor(std::mem::replace(&mut batch, Vec::with_capacity(8)));
+            }
+        }
+    }
+    if deliver && !batch.is_empty() {
+        visitor(batch);
+    }
+    Ok(total)
 }
 pub fn search_listfile(
     path: &Path,
@@ -629,39 +826,11 @@ pub fn search_listfile(
     branch: Option<&str>,
     max: usize,
 ) -> Result<(Vec<Entry>, usize)> {
-    let file = File::open(path)?;
-    let mmap = unsafe { Mmap::map(&file)? };
-    let mut ranges = Vec::new();
-    let mut start = 0;
-    for newline in memchr_iter(b'\n', &mmap) {
-        ranges.push((start, newline));
-        start = newline + 1;
-    }
-    if start < mmap.len() {
-        ranges.push((start, mmap.len()));
-    }
-    let rows: Vec<(u32, String)> = ranges
-        .par_iter()
-        .filter_map(|(start, end)| {
-            let (id, path) = parse_listfile_row(&mmap[*start..*end])?;
-            (wildcard_match(mask, path) && branch_match(path, branch))
-                .then(|| (id, path.to_owned()))
-        })
-        .collect();
-    let total = rows.len();
-    let files = rows
-        .into_iter()
-        .take(max)
-        .map(|(id, path)| Entry {
-            path,
-            file_data_id: Some(id),
-            size: None,
-            available: None,
-            locale_flags: None,
-            source: "listfile",
-            verification: None,
-        })
-        .collect();
+    let mut files = Vec::new();
+    let total = visit_listfile_batches(path, mask, branch, |batch| {
+        files.extend(batch.into_iter().take(max.saturating_sub(files.len())));
+        files.len() < max
+    })?;
     Ok((files, total))
 }
 pub fn validate_output_relative(value: &str) -> Result<PathBuf> {
@@ -715,7 +884,7 @@ pub fn write_extracted(root: &Path, relative: &str, bytes: &[u8], force: bool) -
         io::Write,
         os::{
             fd::{AsRawFd, FromRawFd},
-            unix::ffi::OsStrExt,
+            unix::{ffi::OsStrExt, fs::MetadataExt},
         },
     };
     let relative = validate_output_relative(relative)?;
@@ -761,16 +930,32 @@ pub fn write_extracted(root: &Path, relative: &str, bytes: &[u8], force: bool) -
         dir = unsafe { File::from_raw_fd(next) };
     }
     let leaf = CString::new(parts.last().unwrap().as_bytes()).map_err(|_| Error::UnsafePath)?;
-    let flags = libc::O_WRONLY
-        | libc::O_CREAT
-        | libc::O_NOFOLLOW
-        | libc::O_CLOEXEC
-        | if force { libc::O_TRUNC } else { libc::O_EXCL };
-    let fd = unsafe { libc::openat(dir.as_raw_fd(), leaf.as_ptr(), flags, 0o644) };
+    let base_flags = libc::O_WRONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
+    let fd = if force {
+        let existing = unsafe { libc::openat(dir.as_raw_fd(), leaf.as_ptr(), base_flags, 0) };
+        if existing >= 0 {
+            existing
+        } else if std::io::Error::last_os_error().kind() == std::io::ErrorKind::NotFound {
+            let create_flags = base_flags | libc::O_CREAT | libc::O_EXCL;
+            unsafe { libc::openat(dir.as_raw_fd(), leaf.as_ptr(), create_flags, 0o644) }
+        } else {
+            existing
+        }
+    } else {
+        let create_flags = base_flags | libc::O_CREAT | libc::O_EXCL;
+        unsafe { libc::openat(dir.as_raw_fd(), leaf.as_ptr(), create_flags, 0o644) }
+    };
     if fd < 0 {
         return Err(std::io::Error::last_os_error().into());
     }
     let mut file = unsafe { File::from_raw_fd(fd) };
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.nlink() != 1 {
+        return Err(Error::UnsafePath);
+    }
+    if force {
+        file.set_len(0)?;
+    }
     file.write_all(bytes)?;
     Ok(root.join(relative))
 }
@@ -779,8 +964,27 @@ pub fn write_extracted(root: &Path, relative: &str, bytes: &[u8], force: bool) -
 pub fn write_extracted(root: &Path, relative: &str, bytes: &[u8], force: bool) -> Result<PathBuf> {
     use std::{
         io::Write,
-        os::windows::fs::{MetadataExt, OpenOptionsExt},
+        os::windows::{
+            fs::{MetadataExt, OpenOptionsExt},
+            io::AsRawHandle,
+        },
     };
+    #[repr(C)]
+    struct FileInfo {
+        attributes: u32,
+        creation: [u32; 2],
+        access: [u32; 2],
+        write: [u32; 2],
+        volume: u32,
+        size_high: u32,
+        size_low: u32,
+        links: u32,
+        index_high: u32,
+        index_low: u32,
+    }
+    unsafe extern "system" {
+        fn GetFileInformationByHandle(handle: *mut std::ffi::c_void, info: *mut FileInfo) -> i32;
+    }
     const OPEN_REPARSE: u32 = 0x0020_0000;
     const BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const REPARSE: u32 = 0x400;
@@ -822,7 +1026,7 @@ pub fn write_extracted(root: &Path, relative: &str, bytes: &[u8], force: bool) -
     target.push(parts.last().unwrap());
     let mut opts = fs::OpenOptions::new();
     opts.write(true)
-        .share_mode(3)
+        .share_mode(0)
         .custom_flags(OPEN_REPARSE | BACKUP_SEMANTICS);
     if force {
         opts.create(true);
@@ -830,7 +1034,12 @@ pub fn write_extracted(root: &Path, relative: &str, bytes: &[u8], force: bool) -
         opts.create_new(true);
     }
     let mut file = opts.open(&target)?;
-    if file.metadata()?.file_attributes() & REPARSE != 0 {
+    let metadata = file.metadata()?;
+    let mut info: FileInfo = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    if metadata.file_attributes() & REPARSE != 0 || !metadata.is_file() || info.links != 1 {
         return Err(Error::UnsafePath);
     }
     if force {
@@ -857,6 +1066,113 @@ mod tests {
             "interface/addons/file1.LUA"
         ));
     }
+    #[test]
+    fn listfile_selection_is_ordered_and_counts_all_matches() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("listfile.csv");
+        fs::write(
+            &path,
+            b"1;interface/retail/first.lua\n2;interface/retail/second.lua\n3;interface/classic/third.lua\n4;interface/retail/fourth.lua\n",
+        )
+        .unwrap();
+        let (entries, total) =
+            search_listfile(&path, "interface/*/*.lua", Some("retail"), 2).unwrap();
+        assert_eq!(total, 3);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].file_data_id, Some(1));
+        assert_eq!(entries[1].file_data_id, Some(2));
+    }
+
+    #[test]
+    fn batches_skip_unavailable_before_result_limit_and_count_all() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("list.csv");
+        let rows: String = (1..=30).map(|id| format!("{id};file{id}.lua\n")).collect();
+        fs::write(&path, rows).unwrap();
+        let mut selected = Vec::new();
+        let mut largest_batch = 0;
+        let total = visit_listfile_batches(&path, "*.lua", None, |batch| {
+            largest_batch = largest_batch.max(batch.len());
+            for entry in batch {
+                if entry.file_data_id.unwrap() > 9 {
+                    selected.push(entry.file_data_id.unwrap());
+                }
+                if selected.len() == 2 {
+                    return false;
+                }
+            }
+            true
+        })
+        .unwrap();
+        assert_eq!(total, 30);
+        assert_eq!(selected, [10, 11]);
+        assert!(largest_batch <= 8);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn extraction_force_rejects_hardlink() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        fs::create_dir(&root).unwrap();
+        let outside = temp.path().join("outside");
+        fs::write(&outside, b"keep").unwrap();
+        fs::hard_link(&outside, root.join("alias")).unwrap();
+        assert!(write_extracted(&root, "alias", b"clobber", true).is_err());
+        assert_eq!(fs::read(&outside).unwrap(), b"keep");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn verbatim_paths_keep_absolute_semantics() {
+        assert_eq!(
+            casc_storage_path(PathBuf::from(r"\\?\C:\WoW\Data")),
+            PathBuf::from(r"C:\WoW\Data")
+        );
+        assert_eq!(
+            casc_storage_path(PathBuf::from(r"\\?\UNC\server\share\Data")),
+            PathBuf::from(r"\\server\share\Data")
+        );
+        let volume = PathBuf::from(r"\\?\Volume{1234}\Data");
+        assert_eq!(casc_storage_path(volume.clone()), volume);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_path_encoding_preserves_non_ascii() {
+        let path = Path::new(r"C:\WoW\非ASCII\Data");
+        let encoded = native_path(path).unwrap();
+        assert!(
+            encoded
+                .windows(2)
+                .any(|pair| pair == ['非' as u16, 'A' as u16])
+        );
+        assert_eq!(encoded.last(), Some(&0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extraction_force_rejects_fifo_and_hardlink() {
+        use std::{os::unix::ffi::OsStrExt, time::Instant};
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        fs::create_dir_all(&root).unwrap();
+        let fifo = root.join("fifo");
+        let fifo_c = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o644) }, 0);
+        let started = Instant::now();
+        assert!(write_extracted(&root, "fifo", b"blocked", true).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+
+        let original = root.join("original");
+        fs::write(&original, b"keep").unwrap();
+        let alias = root.join("alias");
+        fs::hard_link(&original, &alias).unwrap();
+        assert!(write_extracted(&root, "alias", b"clobber", true).is_err());
+        assert_eq!(fs::read(&original).unwrap(), b"keep");
+    }
+
     #[test]
     fn extraction_rejects_escapes_and_preserves_existing_output() {
         let temp = tempfile::tempdir().unwrap();

@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
-use wow_casc::{Storage, data_root, normalize_branch, search_listfile};
+use wow_casc::{Storage, data_root, normalize_branch, search_listfile, visit_listfile_batches};
 use wow_casc_ipc::{DaemonClient, DaemonConfig};
 
 type AnyResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -618,14 +618,22 @@ fn find(v: &Value, storage: Option<&Storage>) -> AnyResult<Value> {
     let branch = v["branch"].as_str();
     let verify = flag(v, "verify") || flag(v, "onlyAvailable");
     let only = flag(v, "onlyAvailable");
-    let (mut entries, total) =
-        search_listfile(&path, mask, branch, if only { usize::MAX } else { max })?;
+    let mut entries = Vec::new();
     let mut checked = 0;
     let mut readable = 0;
-    if verify {
-        let storage = storage.ok_or("verification requires storage")?;
-        let mut out = Vec::new();
-        for mut entry in entries {
+    let storage = if verify {
+        Some(storage.ok_or("verification requires storage")?)
+    } else {
+        storage
+    };
+    let total = visit_listfile_batches(&path, mask, branch, |batch| {
+        if !verify {
+            entries.extend(batch.into_iter().take(max.saturating_sub(entries.len())));
+            return entries.len() < max;
+        }
+        let storage = storage.expect("validated storage");
+        let out = &mut entries;
+        for mut entry in batch {
             checked += 1;
             let content_check = flag(v, "verifyContent");
             let result = if content_check {
@@ -672,11 +680,11 @@ fn find(v: &Value, storage: Option<&Storage>) -> AnyResult<Value> {
                 out.push(entry);
             }
             if out.len() >= max {
-                break;
+                return false;
             }
         }
-        entries = out;
-    }
+        true
+    })?;
     let returned = entries.len();
     let more = if only {
         checked < total
@@ -889,7 +897,6 @@ fn extract(v: &Value, s: &Storage) -> AnyResult<Value> {
 fn grep(v: &Value, s: &Storage) -> AnyResult<Value> {
     let path = listfile(v)?;
     let mask = required(v, "mask")?;
-    let (entries, _) = search_listfile(&path, mask, v["branch"].as_str(), usize::MAX)?;
     let pat = required(v, "pattern")?;
     let pattern = if flag(v, "literal") {
         regex::escape(pat)
@@ -912,9 +919,10 @@ fn grep(v: &Value, s: &Storage) -> AnyResult<Value> {
     let mut skipped = 0usize;
     const RESULT_BUDGET: usize = 4 * 1024 * 1024;
     // Limit in-flight file buffers while preserving listfile order in the result.
-    for batch in entries.chunks(8) {
+    visit_listfile_batches(&path, mask, v["branch"].as_str(), |batch| {
         if hits.len() >= limit || used >= RESULT_BUDGET {
-            break;
+            truncated = true;
+            return false;
         }
         let budget = ((RESULT_BUDGET - used) / batch.len()).min(512 * 1024);
         let matched: Vec<(Vec<Value>, usize, bool, bool)> = batch
@@ -955,8 +963,12 @@ fn grep(v: &Value, s: &Storage) -> AnyResult<Value> {
             skipped += usize::from(was_skipped);
             hits.extend(values.into_iter().take(limit.saturating_sub(hits.len())));
         }
-    }
-    truncated |= hits.len() >= limit && !entries.is_empty();
+        let keep_going = hits.len() < limit && used < RESULT_BUDGET;
+        if !keep_going {
+            truncated = true;
+        }
+        keep_going
+    })?;
     Ok(
         json!({"buildNumber":s.info().build_number,"count":hits.len(),"matches":hits,"truncated":truncated,"skippedFiles":skipped}),
     )

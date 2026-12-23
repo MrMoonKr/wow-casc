@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
-use wow_casc::{Storage, data_root, normalize_branch, search_listfile, visit_listfile_batches};
+use wow_casc::{Listfile, Storage, data_root, normalize_branch, search_listfile};
 use wow_casc_ipc::{DaemonClient, DaemonConfig};
 
 type AnyResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -116,6 +116,8 @@ struct ExtractArgs {
     output_dir: PathBuf,
     #[arg(long)]
     force: bool,
+    #[arg(long, value_parser=["png"])]
+    convert: Option<String>,
 }
 #[derive(Args)]
 struct GrepArgs {
@@ -269,7 +271,7 @@ fn cli_request(cli: &Cli) -> AnyResult<Value> {
         }
         Command::Verify(x) => json!({"op":"verify","path":x.path,"fdid":x.fdid}),
         Command::Extract(x) => {
-            json!({"op":"extract","paths":x.path,"fdids":x.fdid,"manifest":x.manifest,"listfile":x.listfile,"outputDir":x.output_dir,"force":x.force})
+            json!({"op":"extract","paths":x.path,"fdids":x.fdid,"manifest":x.manifest,"listfile":x.listfile,"outputDir":x.output_dir,"force":x.force,"convert":x.convert})
         }
         Command::Grep(x) => {
             json!({"op":"grep","pattern":x.pattern,"mask":x.mask,"listfile":x.listfile,"context":x.context,"maxMatches":x.max_matches,"caseSensitive":x.case_sensitive,"literal":x.literal})
@@ -310,6 +312,7 @@ fn cli_request(cli: &Cli) -> AnyResult<Value> {
 struct Engine {
     storages: HashMap<String, Storage>,
     finds: HashMap<String, Value>,
+    listfile: Option<std::sync::Arc<Listfile>>,
 }
 impl Engine {
     fn storage(&mut self, request: &Value) -> AnyResult<Storage> {
@@ -335,11 +338,27 @@ impl Engine {
         self.storages.insert(key, storage.clone());
         Ok(storage)
     }
+    fn listfile(&mut self, path: &Path) -> AnyResult<std::sync::Arc<Listfile>> {
+        if let Some(list) = &self.listfile
+            && list.is_current(path)
+        {
+            return Ok(list.clone());
+        }
+        let list = std::sync::Arc::new(Listfile::open(path)?);
+        self.finds.clear();
+        self.listfile = Some(list.clone());
+        Ok(list)
+    }
     fn handle(&mut self, request: Value) -> AnyResult<Value> {
         let op = required(&request, "op")?;
         if op == "products" {
             return products(Path::new(required(&request, "storage")?));
         }
+        let mapped = if op == "find" || op == "grep" {
+            Some(self.listfile(&listfile(&request)?)?)
+        } else {
+            None
+        };
         let cache_key = if op == "find" {
             let path = listfile(&request)?;
             let meta = fs::metadata(path)?;
@@ -371,7 +390,7 @@ impl Engine {
             return Ok(value.clone());
         }
         if op == "find" && !flag(&request, "verify") && !flag(&request, "onlyAvailable") {
-            let value = find(&request, None)?;
+            let value = find(&request, None, mapped.as_deref())?;
             if let Some(key) = cache_key {
                 if self.finds.len() >= 64 {
                     self.finds.clear();
@@ -384,7 +403,7 @@ impl Engine {
         match op {
             "info" => Ok(info(&storage)),
             "find" => {
-                let value = find(&request, Some(&storage))?;
+                let value = find(&request, Some(&storage), mapped.as_deref())?;
                 if let Some(key) = cache_key {
                     if self.finds.len() >= 64 {
                         self.finds.clear();
@@ -401,7 +420,7 @@ impl Engine {
                 )
             }
             "extract" => extract(&request, &storage),
-            "grep" => grep(&request, &storage),
+            "grep" => grep(&request, &storage, mapped.as_deref()),
             "db2" => db2(&request, &storage),
             _ => Err(format!("unknown operation {op}").into()),
         }
@@ -611,7 +630,7 @@ fn store_listfile(cache: &Path, reader: impl Read, expected: Option<u64>) -> Any
     }
     result
 }
-fn find(v: &Value, storage: Option<&Storage>) -> AnyResult<Value> {
+fn find(v: &Value, storage: Option<&Storage>, cached: Option<&Listfile>) -> AnyResult<Value> {
     let path = listfile(v)?;
     let mask = required(v, "mask")?;
     let max = v["max"].as_u64().unwrap_or(200).clamp(1, 1000) as usize;
@@ -626,7 +645,14 @@ fn find(v: &Value, storage: Option<&Storage>) -> AnyResult<Value> {
     } else {
         storage
     };
-    let total = visit_listfile_batches(&path, mask, branch, |batch| {
+    let owned;
+    let list = if let Some(cached) = cached {
+        cached
+    } else {
+        owned = Listfile::open(&path)?;
+        &owned
+    };
+    let total = list.visit_batches(mask, branch, |batch| {
         if !verify {
             entries.extend(batch.into_iter().take(max.saturating_sub(entries.len())));
             return entries.len() < max;
@@ -780,11 +806,8 @@ fn read(v: &Value, s: &Storage) -> AnyResult<Value> {
         json!({"buildNumber":s.info().build_number,"path":path,"fileDataId":fdid,"size":size,"encoding":"utf8","sha256":hash,"text":text}),
     )
 }
-fn db2(v: &Value, s: &Storage) -> AnyResult<Value> {
-    let id = v["fdid"].as_u64().map(u32::try_from).transpose()?;
-    let path = v["path"].as_str();
-    let table = v["table"]
-        .as_str()
+fn db2_table_name(explicit: Option<&str>, path: Option<&str>, id: Option<u32>) -> Option<String> {
+    explicit
         .map(str::to_owned)
         .or_else(|| {
             path.and_then(|p| Path::new(p).file_stem())
@@ -796,7 +819,11 @@ fn db2(v: &Value, s: &Storage) -> AnyResult<Value> {
             Some(1367868) => Some("MapDifficulty".into()),
             _ => None,
         })
-        .ok_or("--table is required for this FileDataID")?;
+}
+fn db2(v: &Value, s: &Storage) -> AnyResult<Value> {
+    let id = v["fdid"].as_u64().map(u32::try_from).transpose()?;
+    let path = v["path"].as_str();
+    let table = db2_table_name(v["table"].as_str(), path, id).unwrap_or_default();
     let (bytes, complete) = if let Some(id) = id {
         s.read_fdid_partial(id)?
     } else {
@@ -828,12 +855,33 @@ fn db2(v: &Value, s: &Storage) -> AnyResult<Value> {
         dbd_cache_dir: v["dbdCacheDir"].as_str().map(PathBuf::from),
         offline: flag(v, "offline"),
     };
-    let decoded = wow_casc_codecs::db2::decode_db2(&bytes, &options)?;
+    let mut decoded = wow_casc_codecs::db2::decode_db2(&bytes, &options)?;
+    if options.table_name.is_empty()
+        && let (Some(id), Some(object)) = (id, decoded.as_object_mut())
+    {
+        object.insert("table".into(), json!(format!("FDID_{id}")));
+    }
     Ok(
         json!({"buildNumber":s.info().build_number,"product":s.info().product,"locale":s.info().locale,"complete":complete,"warning":if complete {None}else{Some("Local file is incomplete. Only accessible records are included.")},"data":decoded}),
     )
 }
+fn extract_output_name(relative: &str, convert: bool) -> AnyResult<String> {
+    wow_casc::validate_output_relative(relative)?;
+    if !convert {
+        return Ok(relative.to_owned());
+    }
+    Ok(Path::new(relative)
+        .with_extension("png")
+        .to_str()
+        .ok_or("invalid output filename")?
+        .to_owned())
+}
 fn extract(v: &Value, s: &Storage) -> AnyResult<Value> {
+    let convert = match v.get("convert") {
+        None | Some(Value::Null) => false,
+        Some(Value::String(value)) if value == "png" => true,
+        _ => return Err("convert must be png".into()),
+    };
     let root = Path::new(required(v, "outputDir")?);
     let mut paths: Vec<String> = v["paths"]
         .as_array()
@@ -877,6 +925,12 @@ fn extract(v: &Value, s: &Storage) -> AnyResult<Value> {
                 let request = json!({"path":path,"storage":v["storage"],"listfile":v["listfile"],"offline":v["offline"],"cwd":v["cwd"]});
                 (read_bytes(&request, s)?, path.clone())
             };
+            let relative = extract_output_name(&relative, convert)?;
+            let bytes = if convert {
+                wow_casc_codecs::blp::encode_blp_png(&bytes)?
+            } else {
+                bytes
+            };
             let output = wow_casc::write_extracted(root, &relative, &bytes, flag(v, "force"))?;
             Ok(
                 json!({"path":path,"success":true,"outputPath":output,"size":bytes.len(),"sha256":format!("{:x}",Sha256::digest(&bytes))}),
@@ -894,7 +948,7 @@ fn extract(v: &Value, s: &Storage) -> AnyResult<Value> {
         json!({"buildNumber":s.info().build_number,"outputDirectory":root,"requested":files.len(),"succeeded":files.len()-failed,"failed":failed,"files":files}),
     )
 }
-fn grep(v: &Value, s: &Storage) -> AnyResult<Value> {
+fn grep(v: &Value, s: &Storage, cached: Option<&Listfile>) -> AnyResult<Value> {
     let path = listfile(v)?;
     let mask = required(v, "mask")?;
     let pat = required(v, "pattern")?;
@@ -919,7 +973,14 @@ fn grep(v: &Value, s: &Storage) -> AnyResult<Value> {
     let mut skipped = 0usize;
     const RESULT_BUDGET: usize = 4 * 1024 * 1024;
     // Limit in-flight file buffers while preserving listfile order in the result.
-    visit_listfile_batches(&path, mask, v["branch"].as_str(), |batch| {
+    let owned;
+    let list = if let Some(cached) = cached {
+        cached
+    } else {
+        owned = Listfile::open(&path)?;
+        &owned
+    };
+    list.visit_batches(mask, v["branch"].as_str(), |batch| {
         if hits.len() >= limit || used >= RESULT_BUDGET {
             truncated = true;
             return false;
@@ -1089,7 +1150,12 @@ fn valid_tool_arguments(name: &str, args: &Value) -> bool {
             }),
             _ => true,
         });
-    valid && (name != "casc_db2" || (object.contains_key("path") ^ object.contains_key("fdid")))
+    valid
+        && (name != "casc_db2" || (object.contains_key("path") ^ object.contains_key("fdid")))
+        && (name != "casc_extract"
+            || object
+                .get("convert")
+                .is_none_or(|value| value.as_str() == Some("png")))
 }
 
 fn mcp_loop(offline: bool) -> AnyResult<()> {
@@ -1227,7 +1293,7 @@ fn mcp_tools() -> Vec<Value> {
         json!({"name":"casc_info","description":"Inspect a handle","inputSchema":{"type":"object","properties":{"handleId":{"type":"string"}},"required":["handleId"]}}),
         json!({"name":"casc_grep","description":"Search text in files","inputSchema":{"type":"object","properties":{"handleId":{"type":"string"},"pattern":{"type":"string"},"mask":{"type":"string"},"listfilePath":{"type":"string"},"context":{"type":"integer"},"maxMatches":{"type":"integer"},"caseSensitive":{"type":"boolean"},"literal":{"type":"boolean"}},"required":["handleId","pattern"]}}),
         json!({"name":"casc_db2","description":"Decode a DB2 table","inputSchema":{"type":"object","properties":{"handleId":{"type":"string"},"path":{"type":"string"},"fdid":{"type":"integer"},"table":{"type":"string"},"listfilePath":{"type":"string"},"dbdCacheDir":{"type":"string"},"limit":{"type":"integer"},"filter":{"type":"array","items":{"type":"string"}},"offline":{"type":"boolean"}},"required":["handleId"]}}),
-        json!({"name":"casc_extract","description":"Extract paths or FileDataIDs to a directory","inputSchema":{"type":"object","properties":{"handleId":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}},"fdids":{"type":"array","items":{"type":"integer"}},"outputDir":{"type":"string"},"listfilePath":{"type":"string"},"force":{"type":"boolean"}},"required":["handleId","outputDir"]}}),
+        json!({"name":"casc_extract","description":"Extract paths or FileDataIDs to a directory","inputSchema":{"type":"object","properties":{"handleId":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}},"fdids":{"type":"array","items":{"type":"integer"}},"outputDir":{"type":"string"},"listfilePath":{"type":"string"},"force":{"type":"boolean"},"convert":{"type":"string","enum":["png"]}},"required":["handleId","outputDir"]}}),
     ]
 }
 fn mcp_call(
@@ -1283,14 +1349,14 @@ fn mcp_call(
         "casc_info" => Ok(info(&handle.storage)),
         "casc_grep" => {
             let req = json!({"storage":handle.storage.info().root,"pattern":required(args,"pattern")?,"mask":args["mask"].as_str().unwrap_or("*"),"listfile":args["listfilePath"],"context":args["context"],"maxMatches":args["maxMatches"],"caseSensitive":args["caseSensitive"],"literal":args["literal"],"offline":offline});
-            grep(&req, &handle.storage)
+            grep(&req, &handle.storage, None)
         }
         "casc_db2" => {
             let req = json!({"storage":handle.storage.info().root,"path":args["path"],"fdid":args["fdid"],"table":args["table"],"listfile":args["listfilePath"],"dbdCacheDir":args["dbdCacheDir"],"limit":args["limit"],"filter":args["filter"],"offline":offline || flag(args,"offline")});
             db2(&req, &handle.storage)
         }
         "casc_extract" => {
-            let req = json!({"storage":handle.storage.info().root,"paths":args["paths"],"fdids":args["fdids"],"outputDir":required(args,"outputDir")?,"listfile":args["listfilePath"],"force":args["force"],"offline":offline});
+            let req = json!({"storage":handle.storage.info().root,"paths":args["paths"],"fdids":args["fdids"],"outputDir":required(args,"outputDir")?,"listfile":args["listfilePath"],"force":args["force"],"convert":args["convert"],"offline":offline});
             extract(&req, &handle.storage)
         }
         "casc_read" => {
@@ -1352,7 +1418,7 @@ fn mcp_call(
                 }
             }
             let req = json!({"storage":handle.storage.info().root,"mask":required(args,"mask")?,"listfile":args["listfilePath"],"max":args["maxResults"],"branch":branch,"verify":args["verify"],"verifyContent":true,"offline":offline});
-            find(&req, Some(&handle.storage))
+            find(&req, Some(&handle.storage), None)
         }
         _ => Err(format!("Unknown tool: {name}").into()),
     }
@@ -1399,6 +1465,104 @@ mod tests {
             "casc_db2",
             &json!({"handleId":"h","fdid":-1})
         ));
+    }
+
+    #[test]
+    fn engine_reuses_and_invalidates_mapped_listfile() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("list.csv");
+        fs::write(&path, "1;a.lua\n2;b.lua\n").unwrap();
+        let mut engine = Engine::default();
+        let first = engine.listfile(&path).unwrap();
+        let second = engine.listfile(&path).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&first, &second));
+        let mut results = Vec::new();
+        first
+            .visit_batches("a.*", None, |batch| {
+                results.extend(batch);
+                true
+            })
+            .unwrap();
+        assert_eq!(results.len(), 1);
+        let mut other = Vec::new();
+        second
+            .visit_batches("b.*", None, |batch| {
+                other.extend(batch);
+                true
+            })
+            .unwrap();
+        assert_eq!(other.len(), 1);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"1;c.lua\n2;d.lua\n")
+            .unwrap();
+        let mut original = Vec::new();
+        first
+            .visit_batches("a.*", None, |batch| {
+                original.extend(batch);
+                true
+            })
+            .unwrap();
+        assert_eq!(
+            original.len(),
+            1,
+            "snapshot must remain immutable after source changes"
+        );
+        let refreshed = engine.listfile(&path).unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&first, &refreshed));
+        let mut results = Vec::new();
+        refreshed
+            .visit_batches("c.*", None, |batch| {
+                results.extend(batch);
+                true
+            })
+            .unwrap();
+        assert_eq!(results.len(), 1);
+    }
+
+    #[test]
+    fn extract_png_names_preserve_directories_and_reject_escape() {
+        assert_eq!(
+            extract_output_name("interface/example.blp", true).unwrap(),
+            "interface/example.png"
+        );
+        assert_eq!(
+            extract_output_name("fdid/3891059", true).unwrap(),
+            "fdid/3891059.png"
+        );
+        assert_eq!(
+            extract_output_name("interface/example.blp", false).unwrap(),
+            "interface/example.blp"
+        );
+        assert!(extract_output_name("../escape.blp", true).is_err());
+        assert!(valid_tool_arguments(
+            "casc_extract",
+            &json!({"handleId":"h","outputDir":"out","convert":"png"})
+        ));
+        assert!(!valid_tool_arguments(
+            "casc_extract",
+            &json!({"handleId":"h","outputDir":"out","convert":"jpeg"})
+        ));
+    }
+
+    #[test]
+    fn db2_table_selection_allows_unknown_fdid_without_schema() {
+        assert_eq!(db2_table_name(None, None, Some(777)), None);
+        assert_eq!(
+            db2_table_name(None, None, Some(1349477)).as_deref(),
+            Some("Map")
+        );
+        assert_eq!(
+            db2_table_name(None, Some("DBFilesClient/Test.db2"), None).as_deref(),
+            Some("Test")
+        );
+        assert_eq!(
+            db2_table_name(Some("Explicit"), None, Some(777)).as_deref(),
+            Some("Explicit")
+        );
     }
 
     #[test]

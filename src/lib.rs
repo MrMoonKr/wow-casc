@@ -1,5 +1,5 @@
 use memchr::memchr_iter;
-use memmap2::Mmap;
+use memmap2::{Mmap, MmapMut};
 use rayon::prelude::*;
 use serde::Serialize;
 use std::{
@@ -722,103 +722,206 @@ fn listfile_chunk_matches(
     }
     (total, selected)
 }
-/// Visits matches in file order in batches of at most eight. Returning false stops delivery.
-/// The returned total still counts all matching rows.
+#[derive(Clone, PartialEq, Eq)]
+struct ListfileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    created: Option<std::time::SystemTime>,
+    identity: (u64, u64),
+}
+fn listfile_stamp(file: &File) -> Result<ListfileStamp> {
+    let metadata = file.metadata()?;
+    #[cfg(unix)]
+    let identity = {
+        use std::os::unix::fs::MetadataExt;
+        (metadata.dev(), metadata.ino())
+    };
+    #[cfg(windows)]
+    let identity = windows_file_identity(file)?;
+    #[cfg(not(any(unix, windows)))]
+    let identity = (0, 0);
+    Ok(ListfileStamp {
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+        created: metadata.created().ok(),
+        identity,
+    })
+}
+#[cfg(windows)]
+fn windows_file_identity(file: &File) -> Result<(u64, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    #[repr(C)]
+    struct Info {
+        attributes: u32,
+        creation: [u32; 2],
+        access: [u32; 2],
+        write: [u32; 2],
+        volume: u32,
+        size_high: u32,
+        size_low: u32,
+        links: u32,
+        index_high: u32,
+        index_low: u32,
+    }
+    unsafe extern "system" {
+        fn GetFileInformationByHandle(handle: *mut std::ffi::c_void, info: *mut Info) -> i32;
+    }
+    let mut info: Info = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok((
+        u64::from(info.volume),
+        (u64::from(info.index_high) << 32) | u64::from(info.index_low),
+    ))
+}
+/// A bounded mapping and validated row index retained for repeated searches.
+pub struct Listfile {
+    path: PathBuf,
+    stamp: ListfileStamp,
+    mmap: Mmap,
+    length: usize,
+    chunks: Vec<(usize, usize)>,
+}
+impl Listfile {
+    pub fn open(path: &Path) -> Result<Self> {
+        let path = fs::canonicalize(path)?;
+        let mut file = File::open(&path)?;
+        let stamp = listfile_stamp(&file)?;
+        let file_len = file.metadata()?.len();
+        if file_len > MAX_LISTFILE_BYTES {
+            return Err(Error::InvalidPath(format!(
+                "listfile exceeds {} byte limit",
+                MAX_LISTFILE_BYTES
+            )));
+        }
+        use std::io::Read;
+        let length = usize::try_from(file_len)
+            .map_err(|_| Error::InvalidPath("listfile too large".into()))?;
+        let mut writable = MmapMut::map_anon(length.max(1))?;
+        file.read_exact(&mut writable[..length])?;
+        let mmap = writable.make_read_only()?;
+        let bytes = &mmap[..length];
+        let mut row_count = 0usize;
+        let mut line_start = 0usize;
+        for newline in memchr_iter(b'\n', bytes) {
+            if newline.saturating_sub(line_start) > MAX_LISTFILE_LINE_BYTES {
+                return Err(Error::InvalidPath(
+                    "listfile row exceeds path/line limit".into(),
+                ));
+            }
+            row_count += 1;
+            if row_count > MAX_LISTFILE_ROWS {
+                return Err(Error::InvalidPath("listfile exceeds row limit".into()));
+            }
+            line_start = newline + 1;
+        }
+        if line_start < bytes.len() {
+            if bytes.len() - line_start > MAX_LISTFILE_LINE_BYTES {
+                return Err(Error::InvalidPath(
+                    "listfile row exceeds path/line limit".into(),
+                ));
+            }
+            row_count += 1;
+            if row_count > MAX_LISTFILE_ROWS {
+                return Err(Error::InvalidPath("listfile exceeds row limit".into()));
+            }
+        }
+        let chunk_count = rayon::current_num_threads()
+            .saturating_mul(4)
+            .clamp(1, 64)
+            .min(row_count.max(1));
+        let target_bytes = (bytes.len() / chunk_count).max(1);
+        let mut next_target = target_bytes;
+        let mut chunk_start = 0usize;
+        let mut chunks = Vec::with_capacity(chunk_count);
+        for newline in memchr_iter(b'\n', bytes) {
+            let next = newline + 1;
+            if next >= next_target && chunk_start < next {
+                chunks.push((chunk_start, next));
+                chunk_start = next;
+                next_target = chunk_start.saturating_add(target_bytes);
+            }
+        }
+        if chunk_start < bytes.len() {
+            chunks.push((chunk_start, bytes.len()));
+        }
+        if listfile_stamp(&File::open(&path)?)? != stamp {
+            return Err(Error::InvalidPath("listfile changed during mapping".into()));
+        }
+        Ok(Self {
+            path,
+            stamp,
+            mmap,
+            length,
+            chunks,
+        })
+    }
+    pub fn is_current(&self, path: &Path) -> bool {
+        fs::canonicalize(path)
+            .ok()
+            .is_some_and(|canonical| canonical == self.path)
+            && File::open(path)
+                .ok()
+                .and_then(|file| listfile_stamp(&file).ok())
+                .is_some_and(|stamp| stamp == self.stamp)
+    }
+    /// Delivers matches in file order in batches of at most eight, while counting all matches.
+    pub fn visit_batches<F>(
+        &self,
+        mask: &str,
+        branch: Option<&str>,
+        mut visitor: F,
+    ) -> Result<usize>
+    where
+        F: FnMut(Vec<Entry>) -> bool,
+    {
+        let counts: Vec<usize> = self
+            .chunks
+            .par_iter()
+            .map(|(start, end)| listfile_chunk_matches(&self.mmap, *start, *end, mask, branch, 0).0)
+            .collect();
+        let total = counts.iter().sum();
+        let mut batch = Vec::with_capacity(8);
+        let mut deliver = true;
+        for line in self.mmap[..self.length].split(|byte| *byte == b'\n') {
+            if !deliver {
+                break;
+            }
+            if let Some((id, path)) = parse_listfile_row(line)
+                && wildcard_match(mask, path)
+                && branch_match(path, branch)
+            {
+                batch.push(Entry {
+                    path: path.to_owned(),
+                    file_data_id: Some(id),
+                    size: None,
+                    available: None,
+                    locale_flags: None,
+                    source: "listfile",
+                    verification: None,
+                });
+                if batch.len() == 8 {
+                    deliver = visitor(std::mem::replace(&mut batch, Vec::with_capacity(8)));
+                }
+            }
+        }
+        if deliver && !batch.is_empty() {
+            visitor(batch);
+        }
+        Ok(total)
+    }
+}
 pub fn visit_listfile_batches<F>(
     path: &Path,
     mask: &str,
     branch: Option<&str>,
-    mut visitor: F,
+    visitor: F,
 ) -> Result<usize>
 where
     F: FnMut(Vec<Entry>) -> bool,
 {
-    let file = File::open(path)?;
-    let file_len = file.metadata()?.len();
-    if file_len > MAX_LISTFILE_BYTES {
-        return Err(Error::InvalidPath(format!(
-            "listfile exceeds {} byte limit",
-            MAX_LISTFILE_BYTES
-        )));
-    }
-    let mmap = unsafe { Mmap::map(&file)? };
-    let mut row_count = 0usize;
-    let mut line_start = 0usize;
-    for newline in memchr_iter(b'\n', &mmap) {
-        if newline.saturating_sub(line_start) > MAX_LISTFILE_LINE_BYTES {
-            return Err(Error::InvalidPath(
-                "listfile row exceeds path/line limit".into(),
-            ));
-        }
-        row_count += 1;
-        if row_count > MAX_LISTFILE_ROWS {
-            return Err(Error::InvalidPath("listfile exceeds row limit".into()));
-        }
-        line_start = newline + 1;
-    }
-    if line_start < mmap.len() {
-        if mmap.len() - line_start > MAX_LISTFILE_LINE_BYTES {
-            return Err(Error::InvalidPath(
-                "listfile row exceeds path/line limit".into(),
-            ));
-        }
-        row_count += 1;
-        if row_count > MAX_LISTFILE_ROWS {
-            return Err(Error::InvalidPath("listfile exceeds row limit".into()));
-        }
-    }
-    let chunk_count = rayon::current_num_threads()
-        .saturating_mul(4)
-        .clamp(1, 64)
-        .min(row_count.max(1));
-    let target_bytes = (mmap.len() / chunk_count).max(1);
-    let mut next_target = target_bytes;
-    let mut chunk_start = 0usize;
-    let mut chunks = Vec::with_capacity(chunk_count);
-    for newline in memchr_iter(b'\n', &mmap) {
-        let next = newline + 1;
-        if next >= next_target && chunk_start < next {
-            chunks.push((chunk_start, next));
-            chunk_start = next;
-            next_target = chunk_start.saturating_add(target_bytes);
-        }
-    }
-    if chunk_start < mmap.len() {
-        chunks.push((chunk_start, mmap.len()));
-    }
-    let counts: Vec<usize> = chunks
-        .par_iter()
-        .map(|(start, end)| listfile_chunk_matches(&mmap, *start, *end, mask, branch, 0).0)
-        .collect();
-    let total = counts.iter().sum();
-    let mut batch = Vec::with_capacity(8);
-    let mut deliver = true;
-    for line in mmap.split(|byte| *byte == b'\n') {
-        if !deliver {
-            break;
-        }
-        if let Some((id, path)) = parse_listfile_row(line)
-            && wildcard_match(mask, path)
-            && branch_match(path, branch)
-        {
-            batch.push(Entry {
-                path: path.to_owned(),
-                file_data_id: Some(id),
-                size: None,
-                available: None,
-                locale_flags: None,
-                source: "listfile",
-                verification: None,
-            });
-            if batch.len() == 8 {
-                deliver = visitor(std::mem::replace(&mut batch, Vec::with_capacity(8)));
-            }
-        }
-    }
-    if deliver && !batch.is_empty() {
-        visitor(batch);
-    }
-    Ok(total)
+    Listfile::open(path)?.visit_batches(mask, branch, visitor)
 }
 pub fn search_listfile(
     path: &Path,

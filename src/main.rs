@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
-use wow_casc::{Storage, data_root, default_listfile, normalize_branch, search_listfile};
+use wow_casc::{Storage, data_root, normalize_branch, search_listfile};
 use wow_casc_ipc::{DaemonClient, DaemonConfig};
 
 type AnyResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -194,12 +194,15 @@ fn run() -> AnyResult<()> {
     if matches!(cli.command, Command::Find(_) | Command::Grep(_)) {
         let supplied = request["listfile"].is_string();
         let resolved = listfile(&request)?;
-        request["listfile"] = json!(resolved);
-        request["listfileSource"] = json!(if supplied {
+        let source = if supplied {
             "user-provided"
-        } else {
+        } else if listfile_cache_path().as_deref() == Some(resolved.as_path()) {
             "auto-downloaded"
-        });
+        } else {
+            "local"
+        };
+        request["listfile"] = json!(resolved);
+        request["listfileSource"] = json!(source);
     }
     let response = if cli.no_daemon || matches!(cli.command, Command::Products) {
         Engine::default().handle(request)?
@@ -293,6 +296,7 @@ fn cli_request(cli: &Cli) -> AnyResult<Value> {
     };
     let storage = fs::canonicalize(&storage).unwrap_or(storage);
     payload.insert("storage".into(), json!(storage));
+    payload.insert("cwd".into(), json!(cwd));
     payload.insert("product".into(), json!(product));
     payload.insert("branch".into(), json!(branch));
     payload.insert("offline".into(), json!(cli.offline));
@@ -467,8 +471,17 @@ fn listfile(v: &Value) -> AnyResult<PathBuf> {
         return Ok(path);
     }
     let root = Path::new(required(v, "storage")?);
-    if let Some(path) = default_listfile(root) {
-        return Ok(path);
+    let local = root.join("community-listfile.csv");
+    if local.is_file() {
+        return Ok(local);
+    }
+    let caller = v["cwd"]
+        .as_str()
+        .map(PathBuf::from)
+        .unwrap_or(std::env::current_dir()?);
+    let local = caller.join("community-listfile.csv");
+    if local.is_file() {
+        return Ok(local);
     }
     let cache =
         listfile_cache_path().ok_or("no user cache directory available; provide --listfile")?;
@@ -688,7 +701,7 @@ fn find(v: &Value, storage: Option<&Storage>) -> AnyResult<Value> {
             })
     };
     Ok(
-        json!({"buildNumber":build,"count":returned,"returned":returned,"total_count":total,"has_more":more,"pagination":{"offset":0,"limit":max,"returned":returned,"totalCount":total,"hasMore":more},"listfile":{"source":v["listfileSource"].as_str().unwrap_or(if v["listfile"].is_string() {"user-provided"} else {"auto-downloaded"}),"path":path},"method":"mmap-memchr-rayon","listfile_matches":total,"verification":{"requested":verify,"onlyAvailable":only,"checked":checked,"method":if flag(v,"verifyContent") {"content"} else {"metadata"},"metadataAvailable":if flag(v,"verifyContent") {None} else {Some(readable)},"readable":if flag(v,"verifyContent") {Some(readable)} else {None},"unreadable":if flag(v,"verifyContent") {Some(checked-readable)} else {None}},"files":files}),
+        json!({"buildNumber":build,"count":returned,"returned":returned,"total_count":total,"has_more":more,"pagination":{"offset":0,"limit":max,"returned":returned,"totalCount":total,"hasMore":more},"listfile":{"source":v["listfileSource"].as_str().unwrap_or(if v["listfile"].is_string() {"user-provided"} else if listfile_cache_path().as_deref() == Some(path.as_path()) {"auto-downloaded"} else {"local"}),"path":path},"method":"mmap-memchr-rayon","listfile_matches":total,"verification":{"requested":verify,"onlyAvailable":only,"checked":checked,"method":if flag(v,"verifyContent") {"content"} else {"metadata"},"metadataAvailable":if flag(v,"verifyContent") {None} else {Some(readable)},"readable":if flag(v,"verifyContent") {Some(readable)} else {None},"unreadable":if flag(v,"verifyContent") {Some(checked-readable)} else {None}},"files":files}),
     )
 }
 fn read_bytes(v: &Value, s: &Storage) -> AnyResult<Vec<u8>> {
@@ -853,7 +866,7 @@ fn extract(v: &Value, s: &Storage) -> AnyResult<Value> {
                 let id = id.parse::<u32>()?;
                 (s.read_fdid(id)?, format!("fdid/{id}"))
             } else {
-                let request = json!({"path":path,"storage":v["storage"],"listfile":v["listfile"],"offline":v["offline"]});
+                let request = json!({"path":path,"storage":v["storage"],"listfile":v["listfile"],"offline":v["offline"],"cwd":v["cwd"]});
                 (read_bytes(&request, s)?, path.clone())
             };
             let output = wow_casc::write_extracted(root, &relative, &bytes, flag(v, "force"))?;
@@ -943,6 +956,7 @@ fn grep(v: &Value, s: &Storage) -> AnyResult<Value> {
             hits.extend(values.into_iter().take(limit.saturating_sub(hits.len())));
         }
     }
+    truncated |= hits.len() >= limit && !entries.is_empty();
     Ok(
         json!({"buildNumber":s.info().build_number,"count":hits.len(),"matches":hits,"truncated":truncated,"skippedFiles":skipped}),
     )
@@ -969,7 +983,7 @@ fn grep_text(
         .filter(|(_, line)| regex.is_match(line))
     {
         if hits.len() >= limit {
-            break;
+            return (hits, used, true);
         }
         let context_lines = &lines[idx.saturating_sub(context)
             ..idx
@@ -1383,7 +1397,31 @@ mod tests {
         assert!(truncated);
         assert!(used <= 8192);
         assert!(matches.len() < 1000);
+        let (one, _, truncated) = grep_text(
+            "match\nmatch\n",
+            "file",
+            1,
+            &regex::Regex::new("match").unwrap(),
+            0,
+            1,
+            8192,
+        );
+        assert_eq!(one.len(), 1);
+        assert!(truncated);
         assert!(exact_path("interface/*.lua").is_err());
         assert!(exact_path("interface/test.lua").is_ok());
+    }
+
+    #[test]
+    fn listfile_uses_requesting_clients_working_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let caller = temp.path().join("caller");
+        let storage = temp.path().join("storage");
+        fs::create_dir(&caller).unwrap();
+        fs::create_dir(&storage).unwrap();
+        let expected = caller.join("community-listfile.csv");
+        fs::write(&expected, b"1;test.lua\n").unwrap();
+        let request = json!({"storage":storage,"cwd":caller,"offline":true});
+        assert_eq!(listfile(&request).unwrap(), expected);
     }
 }

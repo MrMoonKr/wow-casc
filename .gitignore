@@ -1,5 +1,4 @@
 # Rust build output
 /target/
-# Local v1 and downloaded listfile artifacts
-node_modules/
+# Downloaded listfile artifacts
 community-listfile.csv

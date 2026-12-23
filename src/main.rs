@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs,
-    io::{self, BufRead, Write},
+    io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -187,10 +187,20 @@ fn run() -> AnyResult<()> {
             )?;
             return Ok(());
         }
-        Command::Mcp => return mcp_loop(),
+        Command::Mcp => return mcp_loop(cli.offline),
         _ => {}
     }
-    let request = cli_request(&cli)?;
+    let mut request = cli_request(&cli)?;
+    if matches!(cli.command, Command::Find(_) | Command::Grep(_)) {
+        let supplied = request["listfile"].is_string();
+        let resolved = listfile(&request)?;
+        request["listfile"] = json!(resolved);
+        request["listfileSource"] = json!(if supplied {
+            "user-provided"
+        } else {
+            "auto-downloaded"
+        });
+    }
     let response = if cli.no_daemon || matches!(cli.command, Command::Products) {
         Engine::default().handle(request)?
     } else {
@@ -232,6 +242,16 @@ fn cli_request(cli: &Cli) -> AnyResult<Value> {
         _ => "wow",
     };
     let product = cli.product.as_deref().unwrap_or(inferred);
+    if cli.product.is_some()
+        && branch.is_some()
+        && matches!(
+            product,
+            "wow" | "wowf" | "wowt" | "wow_classic" | "wow_classic_era"
+        )
+        && product != inferred
+    {
+        return Err(format!("product {product} conflicts with selected branch").into());
+    }
     let payload = match &cli.command {
         Command::Products => json!({"op":"products"}),
         Command::Info => json!({"op":"info"}),
@@ -440,10 +460,143 @@ fn products(root: &Path) -> AnyResult<Value> {
 }
 fn listfile(v: &Value) -> AnyResult<PathBuf> {
     if let Some(path) = v["listfile"].as_str() {
-        return Ok(PathBuf::from(path));
+        let path = PathBuf::from(path);
+        if !path.is_file() {
+            return Err(format!("listfile not found: {}", path.display()).into());
+        }
+        return Ok(path);
     }
     let root = Path::new(required(v, "storage")?);
-    default_listfile(root).ok_or_else(|| "no listfile found; provide --listfile".into())
+    if let Some(path) = default_listfile(root) {
+        return Ok(path);
+    }
+    let cache =
+        listfile_cache_path().ok_or("no user cache directory available; provide --listfile")?;
+    if let Some(parent) = cache.parent().filter(|p| p.exists()) {
+        validate_cache_directory(parent)?;
+    }
+    if cached_listfile_valid(&cache) {
+        return Ok(cache);
+    }
+    if flag(v, "offline") {
+        return Err("offline and no cached listfile; provide --listfile".into());
+    }
+    download_listfile(&cache)?;
+    Ok(cache)
+}
+
+fn listfile_cache_path() -> Option<PathBuf> {
+    let base = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|v| PathBuf::from(v).join(".cache")))
+    };
+    base.map(|p| p.join("wow-casc").join("community-listfile.csv"))
+}
+
+fn cached_listfile_valid(path: &Path) -> bool {
+    fs::symlink_metadata(path).ok().is_some_and(|m| {
+        let valid = m.is_file()
+            && !m.file_type().is_symlink()
+            && m.len() >= 1024
+            && m.len() <= 1024 * 1024 * 1024;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            valid && m.file_attributes() & 0x400 == 0
+        }
+        #[cfg(not(windows))]
+        {
+            valid
+        }
+    })
+}
+
+fn validate_cache_directory(path: &Path) -> AnyResult<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err("unsafe listfile cache directory".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err("unsafe listfile cache directory".into());
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o022 != 0 {
+            return Err(
+                "listfile cache directory must be user-owned and not writable by others".into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn download_listfile(cache: &Path) -> AnyResult<()> {
+    const URL: &str =
+        "https://github.com/wowdev/wow-listfile/releases/latest/download/community-listfile.csv";
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(120)))
+        .max_response_header_size(16 * 1024)
+        .build()
+        .new_agent();
+    let mut response = agent.get(URL).header("User-Agent", "wow-casc/2.0").call()?;
+    let expected = response
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    store_listfile(cache, response.body_mut().as_reader(), expected)
+}
+
+fn store_listfile(cache: &Path, reader: impl Read, expected: Option<u64>) -> AnyResult<()> {
+    const MAX: u64 = 1024 * 1024 * 1024;
+    let parent = cache.parent().ok_or("invalid listfile cache path")?;
+    fs::create_dir_all(parent)?;
+    validate_cache_directory(parent)?;
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    let temp = parent.join(format!(".listfile-{}-{nonce}.tmp", std::process::id()));
+    let result = (|| -> AnyResult<()> {
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        if expected.is_some_and(|n| !(1024..=MAX).contains(&n)) {
+            return Err("invalid listfile download size".into());
+        }
+        let count = io::copy(&mut reader.take(MAX + 1), &mut output)?;
+        if !(1024..=MAX).contains(&count) || expected.is_some_and(|n| n != count) {
+            return Err("invalid or incomplete listfile download".into());
+        }
+        output.sync_all()?;
+        drop(output);
+        let mut sample = Vec::new();
+        fs::File::open(&temp)?.take(4096).read_to_end(&mut sample)?;
+        if !String::from_utf8_lossy(&sample).lines().any(|line| {
+            line.split_once(';').is_some_and(|(id, path)| {
+                id.trim().parse::<u32>().is_ok() && !path.trim().is_empty()
+            })
+        }) {
+            return Err("download is not a valid community listfile".into());
+        }
+        match fs::hard_link(&temp, cache) {
+            Ok(()) => Ok(()),
+            Err(_) if cached_listfile_valid(cache) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    })();
+    if temp.exists() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
 }
 fn find(v: &Value, storage: Option<&Storage>) -> AnyResult<Value> {
     let path = listfile(v)?;
@@ -535,14 +688,14 @@ fn find(v: &Value, storage: Option<&Storage>) -> AnyResult<Value> {
             })
     };
     Ok(
-        json!({"buildNumber":build,"count":returned,"returned":returned,"total_count":total,"has_more":more,"pagination":{"offset":0,"limit":max,"returned":returned,"totalCount":total,"hasMore":more},"listfile":{"source":"user-provided","path":path},"method":"mmap-memchr-rayon","listfile_matches":total,"verification":{"requested":verify,"onlyAvailable":only,"checked":checked,"method":if flag(v,"verifyContent") {"content"} else {"metadata"},"metadataAvailable":if flag(v,"verifyContent") {None} else {Some(readable)},"readable":if flag(v,"verifyContent") {Some(readable)} else {None},"unreadable":if flag(v,"verifyContent") {Some(checked-readable)} else {None}},"files":files}),
+        json!({"buildNumber":build,"count":returned,"returned":returned,"total_count":total,"has_more":more,"pagination":{"offset":0,"limit":max,"returned":returned,"totalCount":total,"hasMore":more},"listfile":{"source":v["listfileSource"].as_str().unwrap_or(if v["listfile"].is_string() {"user-provided"} else {"auto-downloaded"}),"path":path},"method":"mmap-memchr-rayon","listfile_matches":total,"verification":{"requested":verify,"onlyAvailable":only,"checked":checked,"method":if flag(v,"verifyContent") {"content"} else {"metadata"},"metadataAvailable":if flag(v,"verifyContent") {None} else {Some(readable)},"readable":if flag(v,"verifyContent") {Some(readable)} else {None},"unreadable":if flag(v,"verifyContent") {Some(checked-readable)} else {None}},"files":files}),
     )
 }
 fn read_bytes(v: &Value, s: &Storage) -> AnyResult<Vec<u8>> {
     if let Some(id) = v["fdid"].as_u64() {
         return Ok(s.read_fdid(u32::try_from(id)?)?);
     }
-    let path = required(v, "path")?;
+    let path = exact_path(required(v, "path")?)?;
     match s.read_path(path) {
         Ok(bytes) => Ok(bytes),
         Err(error) => {
@@ -555,6 +708,12 @@ fn read_bytes(v: &Value, s: &Storage) -> AnyResult<Vec<u8>> {
             Err(error.into())
         }
     }
+}
+fn exact_path(path: &str) -> AnyResult<&str> {
+    if path.contains(['*', '?']) {
+        return Err("wildcards are not permitted in an exact path".into());
+    }
+    Ok(path)
 }
 fn read(v: &Value, s: &Storage) -> AnyResult<Value> {
     let mut bytes = read_bytes(v, s)?;
@@ -620,7 +779,7 @@ fn db2(v: &Value, s: &Storage) -> AnyResult<Value> {
     let (bytes, complete) = if let Some(id) = id {
         s.read_fdid_partial(id)?
     } else {
-        let path = path.ok_or("--path or --fdid required")?;
+        let path = exact_path(path.ok_or("--path or --fdid required")?)?;
         match s.read_path_partial(path) {
             Ok(result) => result,
             Err(error) => {
@@ -694,7 +853,7 @@ fn extract(v: &Value, s: &Storage) -> AnyResult<Value> {
                 let id = id.parse::<u32>()?;
                 (s.read_fdid(id)?, format!("fdid/{id}"))
             } else {
-                let request = json!({"path":path,"storage":v["storage"],"listfile":v["listfile"]});
+                let request = json!({"path":path,"storage":v["storage"],"listfile":v["listfile"],"offline":v["offline"]});
                 (read_bytes(&request, s)?, path.clone())
             };
             let output = wow_casc::write_extracted(root, &relative, &bytes, flag(v, "force"))?;
@@ -727,52 +886,206 @@ fn grep(v: &Value, s: &Storage) -> AnyResult<Value> {
     let regex = RegexBuilder::new(&pattern)
         .case_insensitive(!flag(v, "caseSensitive"))
         .build()?;
-    let limit = v["maxMatches"].as_u64().unwrap_or(200) as usize;
-    let context = v["context"].as_u64().unwrap_or(0) as usize;
+    let limit = v["maxMatches"].as_u64().unwrap_or(200);
+    let context = v["context"].as_u64().unwrap_or(0);
+    if limit > 10_000 || context > 50 {
+        return Err("grep supports at most 10000 matches and 50 context lines".into());
+    }
+    let limit = limit as usize;
+    let context = context as usize;
     let mut hits = Vec::new();
+    let mut used = 0usize;
+    let mut truncated = false;
+    let mut skipped = 0usize;
+    const RESULT_BUDGET: usize = 4 * 1024 * 1024;
     // Limit in-flight file buffers while preserving listfile order in the result.
     for batch in entries.chunks(8) {
-        let matched: Vec<Vec<Value>> = batch.par_iter().map(|entry| {
-            let bytes = match s.read_path(&entry.path).or_else(|error| {
-                entry.file_data_id.map_or(Err(error), |id| s.read_fdid(id))
-            }) {
-                Ok(bytes) => bytes,
-                Err(_) => return Vec::new(),
-            };
-            if bytes.iter().take(512).any(|x| *x == 0) {
-                return Vec::new();
-            }
-            let text = String::from_utf8_lossy(&bytes);
-            let lines: Vec<&str> = text.lines().collect();
-            lines.iter().enumerate().filter(|(_, line)| regex.is_match(line)).map(|(idx, line)| {
-                json!({"path":entry.path,"line":idx+1,"text":line,"context":lines[idx.saturating_sub(context)..idx.saturating_add(context).saturating_add(1).min(lines.len())],"buildNumber":s.info().build_number})
-            }).take(limit).collect()
-        }).collect();
-        hits.extend(
-            matched
-                .into_iter()
-                .flatten()
-                .take(limit.saturating_sub(hits.len())),
-        );
+        if hits.len() >= limit || used >= RESULT_BUDGET {
+            break;
+        }
+        let budget = ((RESULT_BUDGET - used) / batch.len()).min(512 * 1024);
+        let matched: Vec<(Vec<Value>, usize, bool, bool)> = batch
+            .par_iter()
+            .map(|entry| {
+                let size = entry
+                    .file_data_id
+                    .map_or_else(|| s.verify_path(&entry.path), |id| s.verify_fdid(id));
+                if !matches!(size, Ok(n) if n <= 16 * 1024 * 1024) {
+                    return (Vec::new(), 0, false, true);
+                }
+                let bytes = match entry
+                    .file_data_id
+                    .map_or_else(|| s.read_path(&entry.path), |id| s.read_fdid(id))
+                {
+                    Ok(bytes) => bytes,
+                    Err(_) => return (Vec::new(), 0, false, true),
+                };
+                if bytes.iter().take(512).any(|x| *x == 0) {
+                    return (Vec::new(), 0, false, true);
+                }
+                let text = String::from_utf8_lossy(&bytes);
+                let (values, consumed, cut) = grep_text(
+                    &text,
+                    &entry.path,
+                    s.info().build_number,
+                    &regex,
+                    context,
+                    limit,
+                    budget,
+                );
+                (values, consumed, cut, false)
+            })
+            .collect();
+        for (values, consumed, cut, was_skipped) in matched {
+            used = used.saturating_add(consumed);
+            truncated |= cut;
+            skipped += usize::from(was_skipped);
+            hits.extend(values.into_iter().take(limit.saturating_sub(hits.len())));
+        }
+    }
+    Ok(
+        json!({"buildNumber":s.info().build_number,"count":hits.len(),"matches":hits,"truncated":truncated,"skippedFiles":skipped}),
+    )
+}
+
+fn grep_text(
+    text: &str,
+    path: &str,
+    build: u32,
+    regex: &regex::Regex,
+    context: usize,
+    limit: usize,
+    budget: usize,
+) -> (Vec<Value>, usize, bool) {
+    let lines: Vec<&str> = text.lines().take(100_001).collect();
+    if lines.len() > 100_000 {
+        return (Vec::new(), 0, true);
+    }
+    let mut hits = Vec::new();
+    let mut used = 0usize;
+    for (idx, line) in lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| regex.is_match(line))
+    {
         if hits.len() >= limit {
             break;
         }
+        let context_lines = &lines[idx.saturating_sub(context)
+            ..idx
+                .saturating_add(context)
+                .saturating_add(1)
+                .min(lines.len())];
+        let cost = context_lines
+            .iter()
+            .fold(path.len().saturating_add(line.len()), |sum, value| {
+                sum.saturating_add(value.len())
+            })
+            .saturating_mul(6)
+            .saturating_add(1024);
+        if line.len() > 64 * 1024
+            || context_lines.iter().any(|line| line.len() > 64 * 1024)
+            || cost > budget.saturating_sub(used)
+        {
+            return (hits, used, true);
+        }
+        hits.push(json!({"path":path,"line":idx+1,"text":line,"context":context_lines,"buildNumber":build}));
+        used += cost;
     }
-    Ok(json!({"buildNumber":s.info().build_number,"count":hits.len(),"matches":hits}))
+    (hits, used, false)
 }
 struct McpHandle {
     storage: Storage,
     touched: Instant,
 }
-fn mcp_loop() -> AnyResult<()> {
+const MCP_MAX_FRAME: usize = 1024 * 1024;
+fn read_mcp_frame(input: &mut impl BufRead) -> io::Result<Option<Option<Vec<u8>>>> {
+    let mut bytes = Vec::new();
+    let count = (&mut *input)
+        .take((MCP_MAX_FRAME + 1) as u64)
+        .read_until(b'\n', &mut bytes)?;
+    if count == 0 {
+        return Ok(None);
+    }
+    if bytes.len() > MCP_MAX_FRAME {
+        if bytes.last() != Some(&b'\n') {
+            loop {
+                let buf = input.fill_buf()?;
+                if buf.is_empty() {
+                    break;
+                }
+                let end = memchr::memchr(b'\n', buf).map(|i| i + 1);
+                let consumed = end.unwrap_or(buf.len());
+                input.consume(consumed);
+                if end.is_some() {
+                    break;
+                }
+            }
+        }
+        return Ok(Some(None));
+    }
+    Ok(Some(Some(bytes)))
+}
+
+fn valid_tool_arguments(name: &str, args: &Value) -> bool {
+    let Some(object) = args.as_object() else {
+        return false;
+    };
+    let Some(tool) = mcp_tools().into_iter().find(|tool| tool["name"] == name) else {
+        return false;
+    };
+    if tool["inputSchema"]["required"]
+        .as_array()
+        .is_some_and(|required| {
+            required
+                .iter()
+                .any(|key| key.as_str().is_none_or(|key| !object.contains_key(key)))
+        })
+    {
+        return false;
+    }
+    let properties = &tool["inputSchema"]["properties"];
+    let valid = object
+        .iter()
+        .all(|(key, value)| match properties[key]["type"].as_str() {
+            Some("string") => value.is_string(),
+            Some("boolean") => value.is_boolean(),
+            Some("integer") => value.as_u64().is_some(),
+            Some("number") => value.is_number(),
+            Some("array") => value.as_array().is_some_and(|values| {
+                values
+                    .iter()
+                    .all(|item| match properties[key]["items"]["type"].as_str() {
+                        Some("string") => item.is_string(),
+                        Some("integer") => item.as_u64().is_some(),
+                        _ => true,
+                    })
+            }),
+            _ => true,
+        });
+    valid && (name != "casc_db2" || (object.contains_key("path") ^ object.contains_key("fdid")))
+}
+
+fn mcp_loop(offline: bool) -> AnyResult<()> {
     let mut stdout = io::stdout();
     let mut handles: HashMap<String, McpHandle> = HashMap::new();
     let mut serial = 0u64;
-    let (sender, receiver) = std::sync::mpsc::channel();
+    let (sender, receiver) = std::sync::mpsc::sync_channel(4);
     std::thread::spawn(move || {
-        for line in io::stdin().lock().lines() {
-            if sender.send(line).is_err() {
-                break;
+        let stdin = io::stdin();
+        let mut input = stdin.lock();
+        loop {
+            match read_mcp_frame(&mut input) {
+                Ok(Some(frame)) => {
+                    if sender.send(Ok(frame)).is_err() {
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(error) => {
+                    let _ = sender.send(Err(error));
+                    break;
+                }
             }
         }
     });
@@ -783,7 +1096,16 @@ fn mcp_loop() -> AnyResult<()> {
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         };
-        let request: Value = match serde_json::from_str(&line) {
+        let Some(line) = line else {
+            writeln!(
+                stdout,
+                "{}",
+                json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Request exceeds size limit"}})
+            )?;
+            stdout.flush()?;
+            continue;
+        };
+        let request: Value = match serde_json::from_slice(&line) {
             Ok(v) => v,
             Err(_) => {
                 writeln!(
@@ -799,6 +1121,9 @@ fn mcp_loop() -> AnyResult<()> {
         if !request.is_object()
             || request.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
             || request.get("method").and_then(Value::as_str).is_none()
+            || request
+                .get("id")
+                .is_some_and(|id| !(id.is_null() || id.is_string() || id.is_number()))
         {
             writeln!(
                 stdout,
@@ -811,6 +1136,18 @@ fn mcp_loop() -> AnyResult<()> {
         let id = request.get("id").cloned();
         let Some(id) = id else { continue };
         let method = request.get("method").and_then(Value::as_str).unwrap_or("");
+        if request
+            .get("params")
+            .is_some_and(|params| !params.is_object() && !params.is_array())
+        {
+            writeln!(
+                stdout,
+                "{}",
+                json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"Invalid params"}})
+            )?;
+            stdout.flush()?;
+            continue;
+        }
         let response = match method {
             "initialize" => {
                 json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"wow-casc","version":"2.0.0"}}})
@@ -826,7 +1163,16 @@ fn mcp_loop() -> AnyResult<()> {
                     .pointer("/params/name")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let result = mcp_call(name, &args, &mut handles, &mut serial);
+                if !request["params"].is_object() || !valid_tool_arguments(name, &args) {
+                    writeln!(
+                        stdout,
+                        "{}",
+                        json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"Invalid tool or arguments"}})
+                    )?;
+                    stdout.flush()?;
+                    continue;
+                }
+                let result = mcp_call(name, &args, &mut handles, &mut serial, offline);
                 let content = match result {
                     Ok(value) => {
                         json!({"content":[{"type":"text","text":serde_json::to_string(&value)?}]})
@@ -863,6 +1209,7 @@ fn mcp_call(
     args: &Value,
     handles: &mut HashMap<String, McpHandle>,
     serial: &mut u64,
+    offline: bool,
 ) -> AnyResult<Value> {
     if !matches!(
         name,
@@ -909,19 +1256,19 @@ fn mcp_call(
     match name {
         "casc_info" => Ok(info(&handle.storage)),
         "casc_grep" => {
-            let req = json!({"storage":handle.storage.info().root,"pattern":required(args,"pattern")?,"mask":args["mask"].as_str().unwrap_or("*"),"listfile":args["listfilePath"],"context":args["context"],"maxMatches":args["maxMatches"],"caseSensitive":args["caseSensitive"],"literal":args["literal"]});
+            let req = json!({"storage":handle.storage.info().root,"pattern":required(args,"pattern")?,"mask":args["mask"].as_str().unwrap_or("*"),"listfile":args["listfilePath"],"context":args["context"],"maxMatches":args["maxMatches"],"caseSensitive":args["caseSensitive"],"literal":args["literal"],"offline":offline});
             grep(&req, &handle.storage)
         }
         "casc_db2" => {
-            let req = json!({"storage":handle.storage.info().root,"path":args["path"],"fdid":args["fdid"],"table":args["table"],"listfile":args["listfilePath"],"dbdCacheDir":args["dbdCacheDir"],"limit":args["limit"],"filter":args["filter"],"offline":args["offline"]});
+            let req = json!({"storage":handle.storage.info().root,"path":args["path"],"fdid":args["fdid"],"table":args["table"],"listfile":args["listfilePath"],"dbdCacheDir":args["dbdCacheDir"],"limit":args["limit"],"filter":args["filter"],"offline":offline || flag(args,"offline")});
             db2(&req, &handle.storage)
         }
         "casc_extract" => {
-            let req = json!({"storage":handle.storage.info().root,"paths":args["paths"],"fdids":args["fdids"],"outputDir":required(args,"outputDir")?,"listfile":args["listfilePath"],"force":args["force"]});
+            let req = json!({"storage":handle.storage.info().root,"paths":args["paths"],"fdids":args["fdids"],"outputDir":required(args,"outputDir")?,"listfile":args["listfilePath"],"force":args["force"],"offline":offline});
             extract(&req, &handle.storage)
         }
         "casc_read" => {
-            let path = required(args, "filePath")?;
+            let path = exact_path(required(args, "filePath")?)?;
             let bytes = handle.storage.read_path(path)?;
             let size = bytes.len();
             if !bytes.iter().take(512).any(|x| *x == 0) {
@@ -978,9 +1325,65 @@ fn mcp_call(
                     branch = Some(normalized);
                 }
             }
-            let req = json!({"storage":handle.storage.info().root,"mask":required(args,"mask")?,"listfile":args["listfilePath"],"max":args["maxResults"],"branch":branch,"verify":args["verify"],"verifyContent":true});
+            let req = json!({"storage":handle.storage.info().root,"mask":required(args,"mask")?,"listfile":args["listfilePath"],"max":args["maxResults"],"branch":branch,"verify":args["verify"],"verifyContent":true,"offline":offline});
             find(&req, Some(&handle.storage))
         }
         _ => Err(format!("Unknown tool: {name}").into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn downloaded_listfile_is_bounded_validated_and_no_clobber() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache/listfile.csv");
+        let valid = "1;interface/test.lua\n".repeat(60).into_bytes();
+        assert!(store_listfile(&cache, &b"too short"[..], None).is_err());
+        assert!(store_listfile(&cache, &vec![b'x'; 2048][..], None).is_err());
+        assert!(store_listfile(&cache, &valid[..], Some((valid.len() + 1) as u64)).is_err());
+        assert!(!cache.exists());
+        store_listfile(&cache, &valid[..], Some(valid.len() as u64)).unwrap();
+        let other = "2;interface/other.lua\n".repeat(60).into_bytes();
+        store_listfile(&cache, &other[..], Some(other.len() as u64)).unwrap();
+        assert_eq!(fs::read(&cache).unwrap(), valid);
+        assert_eq!(fs::read_dir(cache.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn oversized_mcp_frame_is_drained_and_next_frame_survives() {
+        let mut input = vec![b'x'; MCP_MAX_FRAME + 100];
+        input.extend_from_slice(b"\n{}\n");
+        let mut reader = io::BufReader::new(io::Cursor::new(input));
+        assert!(read_mcp_frame(&mut reader).unwrap().unwrap().is_none());
+        assert_eq!(
+            read_mcp_frame(&mut reader).unwrap().unwrap().unwrap(),
+            b"{}\n"
+        );
+        assert!(read_mcp_frame(&mut reader).unwrap().is_none());
+        assert!(!valid_tool_arguments("unknown", &json!({})));
+        assert!(!valid_tool_arguments("casc_read", &json!({"handleId":"h"})));
+        assert!(valid_tool_arguments(
+            "casc_read",
+            &json!({"handleId":"h","filePath":"x"})
+        ));
+        assert!(!valid_tool_arguments(
+            "casc_db2",
+            &json!({"handleId":"h","fdid":-1})
+        ));
+    }
+
+    #[test]
+    fn grep_budget_bounds_repeated_context_before_cloning() {
+        let text = "matching line with some text\n".repeat(1000);
+        let regex = regex::Regex::new("matching").unwrap();
+        let (matches, used, truncated) = grep_text(&text, "file", 1, &regex, 50, 10000, 8192);
+        assert!(truncated);
+        assert!(used <= 8192);
+        assert!(matches.len() < 1000);
+        assert!(exact_path("interface/*.lua").is_err());
+        assert!(exact_path("interface/test.lua").is_ok());
     }
 }

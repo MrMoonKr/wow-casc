@@ -1080,6 +1080,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror",
+ "ureq",
  "wow-casc-codecs",
  "wow-casc-ipc",
 ]

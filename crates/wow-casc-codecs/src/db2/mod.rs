@@ -1,6 +1,7 @@
 //! Bounded decoding of accessible WDC4/WDC5 DB2 records.
 
 mod binary;
+mod generic;
 mod records;
 mod schema;
 
@@ -27,25 +28,27 @@ pub fn decode_db2(bytes: &[u8], options: &Db2DecodeOptions) -> Result<serde_json
         });
     }
     let header = binary::Header::parse(bytes)?;
+    if !options.table_name.is_empty() && schema::validated_table_name(&options.table_name).is_none()
+    {
+        return Err(CodecError::invalid("DB2", "invalid table name"));
+    }
     let selected = schema::load_schema(
         &options.table_name,
         options.build,
         header.layout,
         options.dbd_cache_dir.as_deref(),
         options.offline,
-    )
-    .ok_or_else(|| {
-        CodecError::invalid(
-            "DB2",
-            format!(
-                "DBD schema unavailable for {} layout {:08X}{}",
-                options.table_name,
-                header.layout,
-                if options.offline { " (offline)" } else { "" }
-            ),
-        )
-    })?;
-    records::decode(bytes, options, &header, &selected.fields)
+    );
+    let mut decoded = if let Some(selected) = selected {
+        let mut decoded = records::decode(bytes, options, &header, &selected.fields)?;
+        decoded["schemaSource"] = serde_json::json!("dbd");
+        decoded["schemaAvailable"] = serde_json::json!(true);
+        decoded
+    } else {
+        generic::decode(bytes, options, &header)?
+    };
+    decoded["table"] = serde_json::json!(options.table_name);
+    Ok(decoded)
 }
 
 #[cfg(test)]

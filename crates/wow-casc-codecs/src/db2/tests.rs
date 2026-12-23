@@ -261,6 +261,19 @@ fn indexed_signed_and_indexed_array_storage() {
         v["rows"][0],
         json!({"ID":42,"A":31,"B":-1,"C":20,"D":[10,11,12]})
     );
+    let raw = decode_db2(
+        &b,
+        &Db2DecodeOptions {
+            offline: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        raw["rows"][0],
+        json!({"ID":42,"field_0":31,"field_1":-1,"field_2":20,"field_3":[10,11,12]})
+    );
+    assert_eq!(raw["schemaAvailable"], false);
 }
 
 #[test]
@@ -300,4 +313,115 @@ fn copied_strings_are_charged_before_cloning() {
             .to_string()
             .contains("decoded output exceeds safety limit")
     );
+}
+
+#[test]
+fn generic_offline_fallback_keeps_raw_fields_and_row_completeness_separate() {
+    for wdc5 in [false, true] {
+        let options = Db2DecodeOptions {
+            offline: true,
+            ..Default::default()
+        };
+        let mut b = normal(wdc5);
+        let value = decode_db2(&b, &options).unwrap();
+        assert_eq!(value["schemaSource"], "generic");
+        assert_eq!(value["schemaAvailable"], false);
+        assert_eq!(value["incomplete"], false);
+        assert_eq!(value["readableRecords"], 3);
+        assert_eq!(value["fieldStorage"][3]["bitWidth"], 96);
+        assert_eq!(
+            value["rows"][0],
+            json!({"ID":1,"field_0":40,"field_1":1,"field_2":65534,"field_3":[0,1,2],"relation_id":99})
+        );
+        assert_eq!(value["rows"][2]["field_1"], 3);
+        assert_eq!(value["warnings"].as_array().unwrap().len(), 1);
+        b.pop();
+        let partial = decode_db2(&b, &options).unwrap();
+        assert_eq!(partial["incomplete"], true);
+        assert_eq!(partial["readableRecords"], 0);
+        assert_eq!(partial["warnings"].as_array().unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn generic_fallback_filters_and_limit_and_invalid_names() {
+    let mut options = Db2DecodeOptions {
+        offline: true,
+        filter: vec!["field_2=65534".into(), "relation_id=99".into()],
+        limit: Some(1),
+        ..Default::default()
+    };
+    let b = normal(true);
+    let value = decode_db2(&b, &options).unwrap();
+    assert_eq!(value["matchedRecords"], 2);
+    assert_eq!(value["returnedRecords"], 1);
+    options.filter = vec!["Missing=1".into()];
+    assert!(decode_db2(&b, &options).is_err());
+    options.filter = vec!["badfilter".into()];
+    assert!(decode_db2(&b, &options).is_err());
+    options.filter.clear();
+    options.table_name = "../Map".into();
+    assert!(
+        decode_db2(&b, &options)
+            .unwrap_err()
+            .to_string()
+            .contains("invalid table name")
+    );
+}
+
+#[test]
+fn generic_fallback_rejects_sparse_and_malformed_storage() {
+    let options = Db2DecodeOptions {
+        offline: true,
+        ..Default::default()
+    };
+    let mut b = normal(true);
+    set16(&mut b, 172, 1);
+    assert!(
+        decode_db2(&b, &options)
+            .unwrap_err()
+            .to_string()
+            .contains("sparse records require DBD")
+    );
+    set16(&mut b, 172, 0);
+    let info = binary::Header::parse(&b).unwrap().info_offset;
+    set32(&mut b, info + 8, 6);
+    assert!(decode_db2(&b, &options).is_err());
+    set32(&mut b, info + 8, 0);
+    set16(&mut b, info + 2, 65);
+    assert!(decode_db2(&b, &options).is_err());
+    for len in 0..b.len() {
+        let _ = decode_db2(&b[..len], &options);
+    }
+}
+
+#[test]
+fn offline_cache_miss_falls_back_but_cache_hit_keeps_named_fields() {
+    let base = std::env::var_os("WOW_CASC_TEST_SCRATCH")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let cache = base.join(format!("generic-cache-test-{}-{nonce}", std::process::id()));
+    std::fs::create_dir_all(&cache).unwrap();
+    let options = Db2DecodeOptions {
+        table_name: "Synthetic".into(),
+        offline: true,
+        dbd_cache_dir: Some(cache.clone()),
+        ..Default::default()
+    };
+    let b = normal(true);
+    let generic = decode_db2(&b, &options).unwrap();
+    assert_eq!(generic["schemaAvailable"], false);
+    assert_eq!(generic["incomplete"], false);
+    std::fs::write(cache.join("Synthetic.dbd"), DBD).unwrap();
+    let named = decode_db2(&b, &options).unwrap();
+    assert_eq!(named["schemaAvailable"], true);
+    assert_eq!(named["schemaSource"], "dbd");
+    assert_eq!(named["rows"][0]["Name"], "alpha");
+    assert_eq!(named["incomplete"], false);
+    let unnamed_online = decode_db2(&b, &Db2DecodeOptions::default()).unwrap();
+    assert_eq!(unnamed_online["schemaSource"], "generic");
 }

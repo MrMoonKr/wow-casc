@@ -47,14 +47,7 @@ pub(super) fn load_schema(
     cache_override: Option<&Path>,
     offline: bool,
 ) -> Option<SelectedSchema> {
-    let table_name = table_name.trim().trim_end_matches(".db2");
-    if table_name.is_empty()
-        || !table_name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-    {
-        return None;
-    }
+    let table_name = validated_table_name(table_name)?;
 
     let cache_dir = cache_override
         .map(Path::to_path_buf)
@@ -72,6 +65,20 @@ pub(super) fn load_schema(
     let selected = select_schema(&downloaded, build, layout_hash)?;
     let _ = store_cache_atomically(&cache_file, downloaded.as_bytes());
     Some(selected)
+}
+
+pub(super) fn validated_table_name(table_name: &str) -> Option<&str> {
+    let table_name = table_name.trim().trim_end_matches(".db2");
+    if table_name.is_empty()
+        || table_name.len() > 128
+        || !table_name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        return None;
+    }
+
+    Some(table_name)
 }
 
 fn default_cache_dir() -> Option<PathBuf> {

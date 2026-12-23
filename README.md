@@ -5,10 +5,9 @@ World of Warcraft CASC installation. Version 2 is a single Rust binary that
 provides both a command-line interface and a built-in stdio MCP server over one
 shared CASC and codec implementation. It does not require Node.js.
 
-> **Pre-release draft:** command behavior is reconciled against the release
-> candidate binary's `--help` and MCP `tools/list`; final interface details are
-> confirmed at freeze. Validation results live in
-> [docs/VALIDATION.md](docs/VALIDATION.md) and remain pending until recorded.
+Validation status, recorded commands, and the benchmark table live in
+[docs/VALIDATION.md](docs/VALIDATION.md); no gate is marked passing there until
+its evidence is recorded.
 
 ## Quick start
 
@@ -73,7 +72,11 @@ World of Warcraft installation; unit tests do not.
 
 Release artifacts and CI uploads ship the executable with `LICENSE`,
 `docs/THIRD_PARTY.md`, `docs/THIRD_PARTY_RUST.md`, and the retained
-`docs/licenses/**` texts. Keep those files with the binary when redistributing.
+`docs/licenses/**` texts (including Rust standard-library notices under
+`docs/licenses/rust-std/`). Keep those files with the binary when
+redistributing. Windows builds use the project-local static C/C++ runtime
+(`/MT`); the Microsoft runtime and toolchain remain separately licensed as
+described in [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md).
 
 ## Concepts
 
@@ -240,10 +243,12 @@ wow-casc verify --storage '<WoW>/Data' --path '<casc-path>' --json
 wow-casc verify --storage '<WoW>/Data' --fdid <id> --json
 ```
 
-`verify` performs a content read and returns `buildNumber`, path/FileDataID,
-`available`, `verification: "readable"`, and `size`, or exits nonzero when the
-content cannot be read. This is stronger than `find --verify` metadata checks
-but still depends on local file completeness; it never recovers keys or
+`verify` performs a non-partial content read and returns `buildNumber`,
+path/FileDataID, `available`, `verification: "readable"`, and `size`, or exits
+nonzero when the content cannot be fully read. A locally incomplete file (such
+as some `wowf` payloads) is a read failure for ordinary `read`/`verify`, not a
+successful short read. Only `db2` uses an accessible-prefix decoding mode and
+reports `complete: false` with a warning. `verify` never recovers keys or
 bypasses unavailable sections.
 
 ### `blp`
@@ -361,6 +366,8 @@ stdio session and does not use the CLI daemon.
   network access and fails cleanly when no local/cached listfile is available.
   First-use listfile download cost is network work and is separate from
   benchmark runs that use an existing 149.53 MiB local listfile.
+- Listfile parsing is bounded to a 1 GiB input, 8,000,000 rows, and 4096-byte
+  CASC paths; scans count all matches while delivering bounded result batches.
 - DBD schemas use `--dbd-cache-dir` and bounded cache reads; `--offline`
   prevents network refreshes. There is no standalone `cache` command.
 - Listfile resolution happens before daemon dispatch; cached downloads are
@@ -439,9 +446,9 @@ proves readability. Additive fields and tools are compatible with v1 callers.
 - MCP retains the legacy base64 response and truncation behavior; use the CLI
   for full binary output.
 - `wowf`/other local DB2 payloads may be incomplete or have inaccessible
-  sections. Outputs carry `complete: false`/warnings or stop at the first
-  unreadable byte; `wow-casc` does not perform key recovery or decryption
-  bypasses.
+  sections. DB2 outputs carry `complete: false` plus a warning with accessible
+  records; ordinary `read`/`verify` fail when complete bytes are unavailable.
+  `wow-casc` does not perform key recovery or decryption bypasses.
 - Keep private paths and credentials out of shared logs and documentation.
 
 ## Development and tests

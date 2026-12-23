@@ -53,10 +53,11 @@ directory.
    syntax. Use a narrow mask and bounded match count. Binary content is skipped.
 6. **Use `verify` for an exact readability check**, separate from `find
    --verify`: `wow-casc verify --storage '<WoW>/Data' --path '<casc-path>'
-   --json` (or `--fdid <id>`). It attempts a content read; if a local file is
-   incomplete (for example some `wowf` payloads), do not claim the whole file
-   was read. `wow-casc` does not recover encryption keys or bypass unavailable
-   sections.
+   --json` (or `--fdid <id>`). It performs a non-partial content read and exits
+   nonzero when a local file is incomplete (for example some `wowf` payloads);
+   treat that as a failed read, not a partial success. Only `db2` uses an
+   accessible-prefix decoding mode with `complete: false`/warning. `wow-casc`
+   does not recover encryption keys or bypass unavailable sections.
 7. **Use `extract` for batches** instead of dozens of single-file reads:
    `--path <casc-path>` and/or `--fdid <id>` repeated, or `--manifest
    <paths.txt>`, with `--output-dir <dir>` and optional `--force`. Manifest

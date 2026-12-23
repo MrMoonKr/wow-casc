@@ -147,3 +147,26 @@ licenses, including any copyright and attribution notices required by those
 licenses. A complete notice inventory for the distributed binary graph is
 maintained in [THIRD_PARTY_RUST.md](THIRD_PARTY_RUST.md) and the retained
 license texts under `docs/licenses/rust/`.
+
+## Rust standard library
+
+The release binary statically includes the Rust standard library
+(`std`/`core`/`alloc`) from Rust 1.100.1 (`20ddd0171`, 2026-11-25). Its
+copyright report and referenced license texts are retained under
+`docs/licenses/rust-std/`:
+
+- [COPYRIGHT-library.html](licenses/rust-std/COPYRIGHT-library.html) — Rust
+  standard-library copyright report (including non-blanket license exceptions;
+  MIT/Apache-2.0 alone is not a complete statement of every included
+  component);
+- [licenses/](licenses/rust-std/licenses/) — retained MIT, Apache-2.0,
+  BSD-2-Clause, ISC, Unicode-3.0, and other referenced license texts.
+
+## Microsoft C/C++ runtime (Windows)
+
+Windows release builds statically link the Microsoft C/C++ runtime (static
+CRT, `/MT`) through the project-local build configuration. The Microsoft
+runtime and toolchain are separately licensed by Microsoft and are not
+relicensed under the project's MIT license; redistributing binaries that embed
+them is subject to the applicable Microsoft Visual Studio/redistributable
+terms. No Microsoft EULA text is reproduced here.

@@ -95,12 +95,13 @@ needs and is recorded in [THIRD_PARTY](THIRD_PARTY.md).
 CascLib-backed probes have read complete `wow` build 71586 DB2 payloads in
 `enUS` (FileDataID 1349477, 133,219 bytes) and `zhCN` (130,211 bytes), and
 9,736-byte `enUS` / 9,505-byte `zhCN` WDC5 prefixes for `wowf` build 71619.
-The full-size read call reports success with those short local prefixes when
-the tail is locally unavailable; DB2 decoding carries `complete: false` with a
-warning, and raw read/verify must not be described as reading the full file.
-Locale selection was exercised with masks for `enUS` (2) and `zhCN` (64). This
-is engine/probe evidence; full application gates remain tracked in
-[VALIDATION](VALIDATION.md).
+The native full-size read call can report success with those short local
+prefixes when the tail is locally unavailable. Public ordinary `read`/`verify`
+require complete non-partial reads and therefore treat such incomplete payloads
+as errors; only DB2 uses the explicitly allowed accessible-prefix mode and
+reports `complete: false` with a warning. Locale selection was exercised with
+masks for `enUS` (2) and `zhCN` (64). This is engine/probe evidence; full
+application gates remain tracked in [VALIDATION](VALIDATION.md).
 
 ## Product, branch, and locale selection
 

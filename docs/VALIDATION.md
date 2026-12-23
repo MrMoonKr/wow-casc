@@ -24,37 +24,40 @@ blocked when evidence is unavailable.
 
 ## Environment record
 
-Fill this once for the release evidence run:
+Observed for the local release-candidate run; fill remaining fields as each
+gate runs:
 
 | Field | Value |
 | --- | --- |
-| `wow-casc` version | Pending |
-| Rust/toolchain version | Pending |
-| OS / architecture | Pending |
-| Storage fixture (`<WoW>/Data`) | Pending (public label only) |
-| Client builds (product/branch/locale) | Pending |
-| Listfile source/version | Pending |
-| Cache state (cold/warm, offline) | Pending |
+| `wow-casc` version | 2.0.0 |
+| Rust/toolchain version | rustc 1.100.1 (`20ddd0171`, 2026-11-25), cargo 1.100.1 |
+| OS / architecture | Windows x64 locally; Linux/macOS local runtime unverified, hosted CI not run |
+| Storage fixture (`<WoW>/Data`) | Local WoW installation; products `wow` build 71586 and `wowf` build 71619 |
+| Client builds (product/branch/locale) | Engineering probes: `wow` 71586 / `wowf` 71619, `enUS` and `zhCN`; full Gate 2 run separately recorded |
+| Listfile source/version | `community-listfile.csv` (156,791,961 bytes; SHA-256 `87DA20F122FC27AF8C305CAEE0610C5FD8A9D91E0CF17B4290E8D3AB5F5B5442`; 2,320,768 non-empty rows); local copy or fixed official download |
+| Cache state (cold/warm, offline) | Gate 1 offline; Gate 3 cold/warm benchmark pending |
 
 ## Five mission evidence gates
 
 ### Gate 1 — Offline unit and protocol tests
 
-**Status:** Pending
+**Status:** Passed (54/54 tests) at commit `b83965e`
 
 **Command:**
 
 ```sh
-cargo fetch --locked
-cargo test --workspace --offline --locked
+cargo fetch --locked   # fetch locked dependencies once
+cargo test --workspace --locked --offline
 ```
 
-**Observed result:** Pending. Record pass/fail counts, any ignored/skipped
-tests, and the exact commit tested. This gate covers offline unit and protocol
-tests (CLI parsing, listfile/branch/locale/path safety, codecs, daemon
-lifecycle/IPC, MCP JSON-RPC, malformed input); live WoW storage is not
-required. The same offline test is configured in
-`.github/workflows/ci.yml`.
+**Observed result:** Run on Windows x64 with rustc/cargo 1.100.1 at commit
+`b83965e` with CARGO_TARGET_DIR/TEMP/TMP scoped to a task scratch directory.
+Result: **54 passed, 0 failed, 0 ignored**: root library 8, root main 4, CLI
+integration 6, codecs 20, IPC unit 13, IPC transport integration 3; doc-tests
+0. Tests ran `--workspace --locked --offline` without live WoW storage. This
+covers CLI parsing, listfile/branch/locale/path safety, codecs, daemon
+lifecycle/IPC, MCP JSON-RPC, and malformed input. The same offline test is
+configured in `.github/workflows/ci.yml`; hosted CI execution is not claimed.
 
 ### Gate 2 — Live dual-client CASC smoke
 
@@ -205,4 +208,5 @@ observation; supersede it with a new entry and explain changed conditions.
 | 2026-12-24 | Engine spike follow-up (informational) | Same `casc-storage` 0.4.3 with `indices` pointing at product root and `data` at `Data/data` | Loaded 16 index files (~1.9M `wow` / 1.66M `wowf` entries), but known `ekey`/`ckey` lookups failed `Entry not found` and parsed keys were malformed. Rejection upheld on lookup evidence; no gate claimed. |
 | 2026-12-24 | Engine-only smoke (informational, partial) | `cargo test -p wow-casc --lib --offline --locked` against live roots | 2 library tests passed. `wow`/enUS build 71586 FileDataID 1349477: 133,219 bytes complete; `wow`/zhCN: 130,211 bytes complete; `wowf` build 71619 enUS/zhCN: 8,192-byte incomplete prefix with WDC5 signature. Engine-only; no CLI/MCP/security/daemon gate claimed. |
 | 2026-12-24 | Engine probe update (informational, partial) | `cargo test --offline` in isolated probe target; ordinary `CascReadFile` retries smaller reads until first unreadable byte | `wow` 71586 `enUS` 133,219 / `zhCN` 130,211 bytes complete; `wowf` 71619 `enUS` 9,736 / `zhCN` 9,505 bytes incomplete; FileDataID 1349477 WDC5; locale masks 2/64, flags 3. No key recovery/bypass. Still engine-only, no release gate claimed. |
-| 2026-12-24 | Engine probe mechanism clarification | Later full-size read evidence supersedes the earlier retry description | A single full-size `CascReadFile` returns success with the short local prefix (9,736/9,505 bytes) when the tail is locally unavailable. DB2 marks these `complete:false` with a warning; ordinary read/verify must not claim full-file content. |
+| 2026-12-24 | Engine probe mechanism clarification | Later full-size read evidence supersedes the earlier retry description | A single full-size `CascReadFile` returns success with the short local prefix (9,736/9,505 bytes) when the tail is locally unavailable. Public ordinary `read`/`verify` require complete reads and treat such payloads as errors; only DB2 explicitly permits accessible-prefix decoding and maps it to `complete:false` with a warning. |
+| 2026-12-24 | Gate 1 — offline unit/protocol tests | `cargo fetch --locked` once; `cargo test --workspace --locked --offline` at commit `b83965e` (Windows x64, Rust 1.100.1, scratch-scoped target/temp) | **PASS**: 54 passed, 0 failed, 0 ignored (root lib 8, main 4, CLI 6, codecs 20, IPC unit 13, IPC transport 3). |

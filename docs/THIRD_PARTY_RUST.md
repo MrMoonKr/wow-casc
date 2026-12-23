@@ -10,6 +10,12 @@ License expressions are reproduced as declared by each crate. Where a crate
 offers alternatives (`OR`), all shipped notice files are retained; where a
 crate requires combined obligations (`AND`), all of them are retained.
 
+This file covers Cargo dependencies only. The statically linked Rust 1.100.1
+standard library (`std`/`core`/`alloc`) has separate retained notices under
+`docs/licenses/rust-std/` (see [THIRD_PARTY.md](THIRD_PARTY.md)). Windows
+binaries also statically link the Microsoft C/C++ runtime, which is licensed
+separately by Microsoft under its Visual Studio/redistributable terms.
+
 | Crate | Version | Declared license | Retained notices |
 | --- | --- | --- | --- |
 | adler2 | 2.0.1 | 0BSD OR MIT OR Apache-2.0 | [adler2-2.0.1.txt](licenses/rust/adler2-2.0.1.txt) (LICENSE-0BSD, LICENSE-APACHE, LICENSE-MIT) |

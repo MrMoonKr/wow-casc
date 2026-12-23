@@ -65,19 +65,37 @@ extraction. Path and FileDataID lookups feed the same typed file handle so that
 `read`, `verify`, `extract`, `find --verify`/only-available, `grep`, and slicing
 agree on whether a file is present in the active build.
 
-**Engine spike: Pending evidence.** The following must be recorded from the
-core worker's verified spike, not inferred from the legacy Node implementation:
+### Verified engine spike (2026-12-24)
 
-- engine/library selected and why;
-- CASC client/build combinations used for the dual-client smoke;
-- products, branches (including `forever`/`wowf`), locales, and FileDataID
-  behavior observed in those clients;
-- index/open cost, memory behavior, and read-path behavior;
-- known CASC limitations, failure modes, and unsupported formats;
-- whether any third-party source is vendored and the resulting notice needed
-  in `docs/THIRD_PARTY.md`.
+The Rust spike compiled `casc-storage` 0.4.3 (`cascette-rs`) with
+`rustc`/`cargo` 1.100.1 and tested native WoW product roots `Data/wow` and
+`Data/wowf` (each containing 131072-byte `.idx` files). Passing those product
+roots directly to `CascStorage::new` + `load_indices` returned `OPEN_OK` but
+zero `indices`/`archives`/`files`/`bytes`, because the library expected
+`data`/`indices` children rather than the product root layout.
 
-Until that evidence is recorded, no engine-choice claim is release evidence.
+A follow-up fixture arranged those children (`indices` pointing at the product
+root, `data` at the shared `Data/data`). With that arrangement, `wow` loaded
+16 indices and 1,917,997 entries and `wowf` loaded 16 indices and 1,662,386
+entries, but real encoded-key (`ekey`/`ckey`) reads returned `Entry not found`
+for both roots and parsed keys were malformed. This rejects `casc-storage`
+0.4.3 for the observed native WoW roots on lookup evidence, not as a blanket
+claim about other layouts.
+
+**Spike conclusion:** do not use `cascette-rs` as the native backend for
+`wow`/`wowf`. The selected fallback is the official Ladislav Zezula CascLib
+(pinned upstream commit
+`52f2edcfad3bf8ba5d88154ae6a1b79348fbe779`) built and statically linked with its
+MSVC/CMake toolchain. The fallback is scoped narrowly to the CASC storage
+operations needed by `wow-casc`.
+
+**Still pending verification:** CascLib build proof and final platform
+support, dual-client end-to-end smoke results (including products wow 71586 /
+wowf 71619, branches such as `forever`/`wowf`, locales `enUS`/`zhCN`, and
+FileDataID behavior), index/open and read-path measurements, known limitations,
+and the complete vendored-source/license inventory in
+[THIRD_PARTY](THIRD_PARTY.md). Until those records exist, the engine choice is a
+spike-backed fallback, not a claim that all engine gates pass.
 
 ## Product, branch, and locale selection
 

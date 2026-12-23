@@ -72,6 +72,10 @@ The binary is written to `target/release/wow-casc` (`.exe` on Windows). Use
 `--offline` after dependencies have been fetched. Live CASC commands require a
 local World of Warcraft installation; unit tests do not.
 
+Release artifacts ship the executable together with `LICENSE`,
+`docs/THIRD_PARTY.md`, `docs/THIRD_PARTY_RUST.md`, and the retained
+`docs/licenses/**` texts. Keep those files with the binary when redistributing.
+
 ## Concepts
 
 ### Products, branches, and locales
@@ -131,6 +135,24 @@ provenance.
 > Command names and option spellings in this section are anticipated until
 > reconciled with the built binary. After reconciliation this notice is
 > removed and the reference is the source of truth.
+
+### Command summary
+
+| Command or mode | Purpose |
+| --- | --- |
+| `products` | List products, branches, locales, and builds found under a `Data` root. |
+| `info` | Show active build and storage metadata. |
+| `read` | Read text or write raw bytes by path or FileDataID; supports byte-range slicing. |
+| `extract` | Safely write a batch of paths/FileDataIDs while preserving relative layout. |
+| `find` | Lazy listfile wildcard search with branches/locales, `--verify`, and `--only-available`. |
+| `verify` | Check whether an exact path or FileDataID is readable in the active build. |
+| `grep` | Search text content and report match locations with build provenance. |
+| `daemon status`, `daemon stop` | Inspect or stop the local daemon (5-minute idle timeout). |
+| `blp` | Decode a BLP texture to PNG. |
+| `db2` | Export DB2 rows to JSON, optionally with a DBD schema. |
+| `dbd` | Validate or inspect DBD definitions. |
+| `cache` | Inspect or manage cached listfile/DBD/derived artifacts. |
+| `mcp` | Run the built-in stdio MCP server. |
 
 ### General options
 

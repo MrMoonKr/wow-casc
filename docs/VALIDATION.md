@@ -38,7 +38,7 @@ Fill this once for the release evidence run:
 
 ## Five mission evidence gates
 
-### Gate 1 — Offline tests and build
+### Gate 1 — Offline unit and protocol tests
 
 **Status:** Pending
 
@@ -50,33 +50,39 @@ cargo test --workspace --offline --locked
 ```
 
 **Observed result:** Pending. Record pass/fail counts, any ignored/skipped
-tests, and the exact commit tested. The same offline test is configured in
-`.github/workflows/ci.yml`; live WoW storage is not required.
+tests, and the exact commit tested. This gate covers offline unit and protocol
+tests (CLI parsing, listfile/branch/locale/path safety, codecs, daemon
+lifecycle/IPC, MCP JSON-RPC, malformed input); live WoW storage is not
+required. The same offline test is configured in
+`.github/workflows/ci.yml`.
 
-### Gate 2 — Dual-client CASC smoke
+### Gate 2 — Live dual-client CASC smoke
 
 **Status:** Pending
 
-**Scope:** exercise at least two client products/branches, including the
-`forever`/`wowf` path where available, for product/branch resolution, open,
-lazy find, verify/only-available, path and FileDataID read, slicing, extract,
-and the four compatible MCP tools (`casc_open`, `casc_find`, `casc_read`,
-`casc_close`).
+**Scope:** exercise at least two client products/branches, including
+`wow`/`wowf` (`forever`/`wowf`) and locale selection (`enUS`/`zhCN` where
+available), for product/build resolution, open, lazy find,
+verify/only-available, path and FileDataID read, grep, slicing, extract, BLP to
+PNG, DB2 to JSON with DBD, and the compatible MCP tools (`casc_open`,
+`casc_find`, `casc_read`, `casc_close`).
 
 **Commands:** Pending final built-binary syntax. Record the exact CLI commands
 and the MCP stdio handshake/tool calls used for each client fixture.
 
 **Observed result:** Pending. For each client, record `buildNumber`, product,
 branch, locale, commands run, and outputs (with expected listfile candidates
-distinguished from verified-readable files).
+distinguished from verified-readable files). Client fixtures prepared for
+validation are not v2 results until these commands actually run.
 
-### Gate 3 — Benchmark
+### Gate 3 — Matching-query benchmark
 
 **Status:** Pending
 
 **Scope:** compare the v2 binary's open, find, and read operations with the
-supplied user baseline below, using one documented harness and the same
-recorded fixture/cache state for all measured v2 runs.
+supplied user baseline below using the same documented queries, fixture, and
+cache state, with cold-no-daemon and warm-daemon conditions recorded
+separately.
 
 | Metric | Supplied baseline (user-provided; not measured in this repository) | v2 measured | Status |
 | --- | ---: | ---: | --- |
@@ -95,19 +101,63 @@ summary statistic, warm/cold daemon cache state, storage/client build, OS and
 storage device, and whether listfile decoding/IO dominated. Until recorded,
 leave the v2 cells pending.
 
-### Gate 4 — Independent review
+#### Measured legacy v1.4 reference (not a v2 result)
+
+An independent legacy-baseline run recorded a diagnostic baseline of the Node
+v1.4 binary at commit `da54d07` using an isolated archive. This is **not** the
+supplied baseline above and **not** a v2 measurement; it is included so later
+v2 runs have a concrete, public-safe reference point.
+
+- **Fixture:** real local retail client, `buildNumber` 71586; storage argument
+  `<WoW>\Data`.
+- **Listfile:** `community-listfile.csv`, 156,791,961 bytes (149.53 MiB),
+  2,320,768 non-empty rows, SHA-256
+  `87DA20F122FC27AF8C305CAEE0610C5FD8A9D91E0CF17B4290E8D3AB5F5B5442`.
+- **Condition:** fresh Node process per CLI call ("cold CLI"), OS page cache
+  **warm** (not OS-cold); 3 repetitions.
+- **Query:** `find --mask 'interface/addons/blizzard_framexml/mainline/*.lua'
+  --branch retail --max-results 20` (with and without `--verify`); read
+  `interface/tooltips/chatbubble.blp` to a file; read
+  `interface/addons/blizzard_framexml/mainline/alertframes.lua`.
+- **Observed results:** find returned 20, total_count 21, has_more true,
+  listfile_matches 21; `--verify` marked 15/20 available. The two read
+  artifacts were 132,244 bytes (BLP, SHA-256
+  `f030d8d8bf1f250377a6c7128311d3fd9efeffa5be35902bff4c74438e1debad`) and
+  33,619 bytes (text, SHA-256
+  `269368ea141c6f934176803475515b6f9cd78d814308d1cee9a2ffdb2364cf2d`).
+
+| Legacy v1.4 cold-CLI operation | Repetitions (ms) |
+| --- | --- |
+| `info` | 2745 / 2790 / 2844 |
+| `find` | 3227 / 3261 / 3285 |
+| `find --verify` | 3179 / 3194 / 3204 |
+| `read` BLP to file | 2679 / 2719 / 2789 |
+| `read` text | 2717 / 2723 / 2737 |
+
+In-process phase timings from the same fixture (not cold-CLI measurements):
+open 2770 ms, find 435 ms, find --verify 445 ms, read BLP 0.53 ms, read text
+0.11 ms.
+
+The supplied historical baseline (open 2922 ms, find 12852 ms, read 10.4 ms,
+149.5 MB listfile) is a separate supplied datapoint. This warm-page-cache run
+did not reproduce the 12852 ms find time; do not present the two as the same
+query or cache state.
+
+### Gate 4 — Independent static/dynamic review and SKILL-only fresh-agent simulation
 
 **Status:** Pending
 
-**Scope:** independent review of engine behavior, CLI/MCP compatibility, path
-safety, codecs, daemon lifecycle, and public documentation, with findings and
-resolution recorded. Reviewer identities may be kept in the private review
-record; only public-safe conclusions belong here, with no private paths or
-credentials.
+**Scope:** independent static source and license review plus dynamic runtime
+review of engine behavior, CLI/MCP compatibility, path safety, codecs, daemon
+lifecycle, and public documentation, with findings and resolution recorded.
+Run a fresh-agent simulation that uses only `SKILL.md` (no private hints or
+internal workflow docs) to perform a representative read/search/extract flow.
+Reviewer identities may be kept in the private review record; only
+public-safe conclusions belong here, with no private paths or credentials.
 
 **Observed result:** Pending.
 
-### Gate 5 — Open-source docs and CI readiness
+### Gate 5 — Docs, license, and CI readiness
 
 **Status:** Pending
 
@@ -116,15 +166,20 @@ credentials.
 - built binary `--help` and MCP `tools/list` match the documented CLI/MCP
   contract;
 - README, SKILL, docs, and examples use portable public paths and no private
-  machine paths or credentials;
+  machine paths, credentials, internal terminal names, or ticket identifiers;
 - `LICENSE` is present (MIT) and `docs/THIRD_PARTY.md` covers every vendored
-  component (including CascLib if vendored);
+  component (including CascLib and its embedded zlib, SHA-1, OpenSSL/AES, MD5,
+  and lookup3 notices) plus the Rust dependency inventory;
 - CI workflow runs offline Cargo tests and Windows/Linux/macOS release builds
-  as configured, with the actual workflow status recorded;
+  as configured, uploads each binary with `LICENSE`, `docs/THIRD_PARTY.md`,
+  `docs/THIRD_PARTY_RUST.md`, and `docs/licenses/**`, with the actual workflow
+  status recorded;
 - documentation link/path scan passes.
 
 **Observed result:** Pending. A configured workflow is not a successful CI
-run; record the run result or state that no run was executed.
+run; record the run result or state that no run was executed. Local runtime
+verification on Linux/macOS may be marked unavailable if those hosts are not
+present, without claiming the hosted CI matrix ran.
 
 ## Repository hygiene
 
@@ -146,3 +201,5 @@ observation; supersede it with a new entry and explain changed conditions.
 | Date | Gate/check | Command or artifact | Result |
 | --- | --- | --- | --- |
 | 2026-12-24 | Initial documentation | Legacy Node API and tests inspected before v2 rewrite | Informational only; no v2 gate claimed |
+| 2026-12-24 | Engine spike (informational) | `casc-storage` 0.4.3 compiled with `rustc`/`cargo` 1.100.1; `CascStorage::new` + `load_indices` against native `Data/wow` and `Data/wowf` roots | `OPEN_OK` for both, but `total_indices=0`, `total_archives=0`, `file_count=0`, `total_size=0` when product roots were passed directly (layout mismatch). Backend rejected; official CascLib fallback selected. Build proof pending; no gate claimed. |
+| 2026-12-24 | Engine spike follow-up (informational) | Same `casc-storage` 0.4.3 with `indices` pointing at product root and `data` at `Data/data` | Loaded 16 index files (~1.9M `wow` / 1.66M `wowf` entries), but known `ekey`/`ckey` lookups failed `Entry not found` and parsed keys were malformed. Rejection upheld on lookup evidence; no gate claimed. |

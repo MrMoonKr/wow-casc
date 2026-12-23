@@ -73,9 +73,9 @@ are allowed.
   behavior.
 - New CLI features do not require breaking the existing four MCP tools.
 
-## D3: Choose the CASC engine from a verified dual-client spike
+## D3: Use official CascLib after the native `cascette-rs` layout mismatch
 
-- **Status:** Pending evidence
+- **Status:** Accepted; CascLib build proof and vendor notice pending
 - **Date:** 2026-12-24
 
 ### Context
@@ -84,24 +84,49 @@ The engine must open a local WoW `Data` root, resolve products and branches
 (including `forever`/`wowf`), handle locale-scoped resources, resolve paths and
 FileDataIDs, prove readability for `verify`/`--only-available`, support slicing
 and extraction, and work for at least two client products. The legacy Node
-path used a CascLib binding, but v2 needs to establish what the Rust binary can
-support, how it opens and reads data, and what must be vendored.
+path used a CascLib binding, but v2 needs a Rust single-binary engine and must
+establish what actually opens native Blizzard storage layouts.
 
 ### Decision
 
-**To be recorded from the core worker's verified spike.** This record must name
-the selected engine, the client/build pairs tested, observed support and
-limitations, and any vendored third-party source and license.
+A spike compiled `casc-storage` 0.4.3 (`cascette-rs`) with `rustc`/`cargo`
+1.100.1 and tested native `Data/wow` and `Data/wowf` roots (each with
+131072-byte `.idx` files). Passing the product roots directly returned
+`OPEN_OK` but all-zero `indices`/`archives`/`files`/`bytes`, because the
+library expected `data`/`indices` children. A follow-up fixture arranged
+`indices` to the product root and `data` to `Data/data`; it loaded 16 indices
+and 1,917,997 `wow` entries / 16 indices and 1,662,386 `wowf` entries, but
+real `ekey`/`ckey` lookups returned `Entry not found` for both roots and
+parsed keys were malformed. That lookup failure rejects `casc-storage` 0.4.3
+for these native WoW roots; it is not a blanket claim about other layouts.
+
+Use the official Ladislav Zezula CascLib (pinned commit
+`52f2edcfad3bf8ba5d88154ae6a1b79348fbe779`), built via its MSVC/CMake toolchain
+and statically linked, as the CASC backend. Keep the integration scoped
+narrowly to the storage operations `wow-casc` needs. Before release, record
+build proof, final platform support, dual-client results, and complete vendor
+notices in [THIRD_PARTY](THIRD_PARTY.md).
 
 ### Alternatives considered
 
-**To be recorded with the spike** (for example, a pure Rust engine versus a
-vendored native library or binding, with the measured trade-offs).
+- **Use `casc-storage` 0.4.3 (cascette-rs) as the native backend.** Rejected:
+  with the arranged fixture it loaded indices but failed known key lookups and
+  produced malformed parsed keys, so it could not reliably read the clients.
+- **Keep the Node CascLib binding.** Rejected: violates the single-binary Rust
+  goal and reintroduces the Node runtime.
+- **Use another pure-Rust CASC implementation without lookup proof.** Rejected:
+  `OPEN_OK` and non-zero index counts alone are not sufficient evidence;
+  compatibility must be proved by resolving real keys and reading files.
 
 ### Consequences
 
-**To be recorded once the decision is verified.** No engine choice is claimed
-as settled before that evidence exists.
+- Release builds require a working C API/FFI integration and platform build
+  support for the statically linked native library.
+- CascLib source vendored into the repository requires complete third-party
+  notices in [THIRD_PARTY](THIRD_PARTY.md), including embedded component
+  grants.
+- End-to-end `wow`/`wowf`/Classic smoke results remain required evidence; the
+  spike alone is not a passing storage gate.
 
 ## D4: Keep a short-lived daemon by default, with an explicit opt-out
 

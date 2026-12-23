@@ -47,9 +47,14 @@ jobs:
       - name: Build release binary offline
         run: cargo build --release --workspace --offline --locked
 
-      - name: Upload release binary
+      - name: Upload release binary and license notices
         uses: actions/upload-artifact@v4
         with:
           name: wow-casc-${{ matrix.os }}
-          path: ${{ matrix.binary }}
+          path: |
+            ${{ matrix.binary }}
+            LICENSE
+            docs/THIRD_PARTY.md
+            docs/THIRD_PARTY_RUST.md
+            docs/licenses/**
           if-no-files-found: error

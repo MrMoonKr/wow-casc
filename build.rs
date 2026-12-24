@@ -16,6 +16,7 @@ fn main() {
         "-DCASC_BUILD_STATIC_LIB=ON",
         "-DCASC_BUILD_TESTS=OFF",
         "-DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=TRUE",
+        "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
         "-DCMAKE_BUILD_TYPE=Release",
     ]);
     if target_os == "windows" {

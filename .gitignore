@@ -1,4 +1,5 @@
 # Rust build output
 /target/
+/dist/
 # Downloaded listfile artifacts
 community-listfile.csv

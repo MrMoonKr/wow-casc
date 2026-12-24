@@ -13,10 +13,13 @@ checks), Gate 3 timed
 benchmark **all five targets met** (cold `find` 123.01 ms; warm
 `find`/`find --verify`/`read`/`grep`/`db2` 14.80/15.42/16.51/23.71/25.92 ms),
 and Gate 4 independent static plus fresh SKILL-only walkthrough PASS. Gate 5
-repository/docs/license/CI readiness is recorded below; hosted CI and
-Linux/macOS runtime were **not** executed. Pre-optimization `172cdbf` evidence
-is retained below as a clearly marked historical snapshot. Only fill a row
-from a command that actually ran against the stated build.
+is accepted for baseline commit `9c907b71df6a934afcd2b6939388a6a43bab8b13`:
+independent static whole-app acceptance READY (no remaining concrete P1/P2),
+independent final G5 12/12, package verification 11/11, packaged EXE moved-run/PE 7/7,
+and packaged MCP 19/19. Hosted CI and Linux/macOS runtime were **not** executed.
+Pre-optimization `172cdbf` evidence is retained below as a clearly marked
+historical snapshot. Only fill a row from a command that actually ran against
+the stated build.
 
 ## Evidence rules
 
@@ -158,7 +161,7 @@ file SHA-256 was `f030d8d8…` on every run.
 | Open (info) | 2,922 ms | Not separately benchmarked | — | — |
 | Find | 12,852 ms | 123.01 ms `[120.74–129.42]` | 14.80 ms `[14.61–16.68]` | cold PASS <200 ms; warm PASS <30 ms |
 | Find --verify | — | 2,758.77 ms `[2,758.63–2,808.64]` | 15.42 ms `[14.74–16.17]` | warm PASS <30 ms |
-| Read (BLP) | 10.4 ms | 2,660.55 ms `[2,635.59–2,671.54]` | 16.51 ms `[15.48–16.91]` | warm PASS <30 ms |
+| Read (BLP) | 10.4 ms (Lua, user-supplied) | 2,660.55 ms `[2,635.59–2,671.54]` | 16.51 ms `[15.48–16.91]` | warm PASS <30 ms |
 | Grep | — | 2,784.50 ms `[2,761.75–2,803.48]` | 23.71 ms `[23.37–25.68]` | warm PASS <30 ms |
 | DB2 | — | 2,683.52 ms `[2,632.70–2,705.54]` | 25.92 ms `[25.24–28.80]` | warm PASS <30 ms |
 
@@ -217,12 +220,14 @@ confirmed no spike-created `indices`/`data` directories remained under the WoW
 product roots.
 
 **About the supplied baseline:** open 2,922 ms, find 12,852 ms, and read
-10.4 ms were supplied by the user as reference numbers; their hardware, client
-build, corpus, cache state, and exact commands are not claimed, and they are
-not an independently reproduced A/B comparison. The validation target column
-comes from the validation plan, not the supplied baseline. The measured legacy
-v1.4 diagnostic baseline is retained below in the historical section and is not
-a v2 result.
+10.4 ms were supplied by the user as reference numbers; the supplied read value
+is a **Lua** read, whereas the v2 benchmark row measures a **BLP** asset read,
+so those read figures are not a same-asset comparison. Their hardware, client
+build, corpus, cache state, and exact commands are not claimed, and none of the
+supplied values is an independently reproduced A/B comparison. The validation
+target column comes from the validation plan, not the supplied baseline. The
+measured legacy v1.4 diagnostic baseline is retained below in the historical
+section and is not a v2 result.
 
 ### Gate 4 — Independent static/dynamic review and SKILL-only fresh-agent simulation
 
@@ -255,30 +260,49 @@ and fresh SKILL-only walkthrough PASS (no blockers) on delivered EXE `07BC…`
 
 ### Gate 5 — Docs, license, and CI readiness
 
-**Status:** Repository/docs/license/CI evidence complete; final static recheck
-of this evidence-only commit pending; hosted CI and Linux/macOS runtime
-unexecuted (explicit limit)
+**Status:** Passed for accepted baseline commit
+`9c907b71df6a934afcd2b6939388a6a43bab8b13` — independent whole-app static
+acceptance READY (no remaining concrete P1/P2), independent final G5 12/12, package
+verification 11/11, packaged EXE moved-run/PE 7/7, and packaged MCP 19/19.
+Hosted CI and Linux/macOS runtime were unexecuted (explicit limit). This
+closeout commit changes only `docs/VALIDATION.md` on top of that accepted
+baseline; no recursive self-acceptance of the closeout commit is claimed.
 
 **Observed results:**
 
-- Final `--help`, subcommand help, and MCP `tools/list` match the documented
-  CLI/MCP contract (8 tools, including `casc_extract` `convert: "png"` enum;
-  no CLI/schema change from the optimization).
-- Public docs contain portable paths only; private-path, credential, internal
-  terminal/ticket, legacy Node-command, and broken-local-link scans returned
-  zero findings. SKILL is frozen at SHA-256 `7B4A0ABB…` (matches walkthrough).
-- `LICENSE` is MIT. Native notices retain CascLib MIT, embedded zlib, SHA-1
-  BSD election, legacy OpenSSL/SSLeay, Rijndael, MD5, lookup3, and separately
-  licensed Microsoft static C/C++ runtime terms. Rust notices cover the final
-  114-crate Cargo graph and 13 Rust 1.100.1 standard-library files; final lock
-  and notice graph are unchanged from the accepted snapshot.
-- CI is configured for Windows/Linux/macOS: locked fetch, offline tests/release
-  builds, and artifact upload with executable, `LICENSE`, third-party notices,
-  and `docs/licenses/**`. No hosted CI run or Linux/macOS runtime execution
-  occurred.
-- Static doc parity and link/path scans pass; repository hygiene is recorded
-  below and requires the recorded recheck after committing this evidence-only
-  update.
+- **Accepted baseline:** independent static acceptance is bound to repo commit
+  `9c907b71df6a934afcd2b6939388a6a43bab8b13`, implemented source
+  `7e54e3a84cd9e6268a6bca0fef88665ec42b1dfe` (CODEC `90f7b76`, IPC `f632b275`,
+  cache `a5e3f28`); the 251-file baseline was accepted with no remaining
+  concrete P1/P2 by the source-readonly static/license review.
+- **Interface:** final `--help`, subcommand help, and MCP `tools/list` match the
+  documented CLI/MCP contract (8 tools, including `casc_extract`
+  `convert: "png"` enum; no CLI/schema change from optimization).
+- **Docs/links/privacy (independent G5 12/12):** repo HEAD `9c907b7` clean, `master`
+  unchanged at `da54d07`, 251 tracked files, no legacy Node files,
+  `node_modules/` and `target/` absent, public private/secret scans 0 findings,
+  and 146 relative links resolve. SKILL remains frozen at SHA-256
+  `7B4A0ABB…` (matches walkthrough).
+- **Licenses/CI:** `LICENSE` is MIT; native notices retain CascLib MIT,
+  embedded zlib, SHA-1 BSD election, legacy OpenSSL/SSLeay, Rijndael, MD5,
+  lookup3, and separately licensed Microsoft static C/C++ runtime terms.
+  Cargo metadata's normal/build graph has 114 crates matching
+  `THIRD_PARTY_RUST.md` 114 rows / 114 files (zero missing/extra), plus 13
+  Rust 1.100.1 standard-library notice files. CI configures Windows/Linux/macOS
+  locked fetch, offline tests/release builds, and notice-bearing artifact
+  upload.
+- **Final package verification (independent 11/11, baseline `9c907b7`, fixed EXE
+  `07BC…`):** package contains 142 files = 141 `SHA256SUMS` entries plus the
+  manifest, all hash-matching; 139 packaged `docs/licenses/` files byte-match
+  the final repo baseline. Packaged EXE moved-run/PE checks passed 7/7 with
+  OS-only imports, and the packaged MCP smoke passed 19/19 (8 tools and error
+  recovery, exit 0). Package content contains the executable and
+  docs/notices/manifest only (no game data, tests, or development dependency
+  trees). ZIP/package hashes remain in the external sidecar rather than being
+  embedded in tracked docs.
+- **Closeout scope:** this commit modifies only `docs/VALIDATION.md`. Source,
+  SKILL, notices, and accepted evidence counts are unchanged; the refreshed
+  package and its external hash/docs-diff byte check follow separately.
 
 ## Pre-optimization historical snapshot (`172cdbf` / `2CDB…`)
 
@@ -374,7 +398,7 @@ Outputs were byte-identical across all operations. Values are median
 | Open (info) | 2,922 ms | Not separately benchmarked | — | — |
 | Find | 12,852 ms | 250.22 ms `[245.97–257.17]` | 16.72 ms `[16.04–17.59]` | cold **MISS** ≤200 ms; warm PASS ≤30 ms |
 | Find --verify | — | 2,772.45 ms `[2,751.12–2,850.44]` | 15.11 ms `[14.67–16.90]` | warm PASS ≤30 ms |
-| Read | 10.4 ms | 2,596.47 ms `[2,571.35–2,719.86]` | 14.56 ms `[13.94–15.19]` | warm PASS ≤30 ms |
+| Read | 10.4 ms (Lua, user-supplied) | 2,596.47 ms `[2,571.35–2,719.86]` | 14.56 ms `[13.94–15.19]` | warm PASS ≤30 ms |
 | Grep | — | 2,861.61 ms `[2,853.89–2,894.39]` | 168.24 ms `[164.33–173.06]` | warm **MISS** ≤30 ms |
 | DB2 | — | 2,617.57 ms `[2,603.66–2,642.12]` | 40.76 ms `[40.00–48.34]` | warm **MISS** ≤30 ms |
 
@@ -384,13 +408,14 @@ invalidated the retained snapshot (added/removed rows reflected; replaced row
 content found); `daemon status` reported not running after `daemon stop`; no
 stray daemons remained.
 
-**About the supplied baseline:** these three numbers were supplied by the user
-as a reference baseline (open 2922 ms, find 12852 ms, read 10.4 ms). The
-repository does not claim their hardware, client build, corpus size, cache
-state, or exact commands, and they must not be presented as v2 measurements or
-as an independently reproduced A/B comparison. The validation target thresholds
-in the last column come from the validation plan, not from the supplied
-baseline.
+**About the supplied baseline:** these numbers were supplied by the user as a
+reference baseline (open 2,922 ms, find 12,852 ms, read 10.4 ms). The supplied
+read 10.4 ms is a Lua read, while the v2 rows measure BLP reads; they are not a
+same-asset comparison. The repository does not claim their hardware, client
+build, corpus size, cache state, or exact commands, and they must not be
+presented as v2 measurements or as an independently reproduced A/B comparison.
+The validation target thresholds in the last column come from the validation
+plan, not from the supplied baseline.
 
 #### Measured legacy v1.4 reference (not a v2 result)
 
@@ -429,10 +454,10 @@ In-process phase timings from the same fixture (not cold-CLI measurements):
 open 2770 ms, find 435 ms, find --verify 445 ms, read BLP 0.53 ms, read text
 0.11 ms.
 
-The supplied historical baseline (open 2922 ms, find 12852 ms, read 10.4 ms,
-149.5 MB listfile) is a separate supplied datapoint. This warm-page-cache run
-did not reproduce the 12852 ms find time; do not present the two as the same
-query or cache state.
+The supplied historical baseline (open 2,922 ms, find 12,852 ms, read 10.4 ms
+for a Lua read, 149.5 MB listfile) is a separate supplied datapoint. This
+warm-page-cache run did not reproduce the 12,852 ms find time; do not present
+the two as the same query or cache state.
 
 ### Gate 4 — Independent static/dynamic review and SKILL-only fresh-agent simulation
 
@@ -478,22 +503,26 @@ CI and Linux/macOS runtime were not executed (explicit limit)
   the executable, `LICENSE`, `docs/THIRD_PARTY.md`, `docs/THIRD_PARTY_RUST.md`,
   and `docs/licenses/**`. No hosted CI run was executed during validation;
   Linux/macOS runtime was not executed locally.
-- Documentation link/path scan and static doc parity review passed. Final
-  evidence-only `VALIDATION.md` commit requires the recorded static recheck.
+- Documentation link/path scan and static doc parity review passed for this
+  historical snapshot; the later optimized baseline and accepted closeout
+  evidence are recorded in the final optimized section above.
 
 ## Repository hygiene
 
-**Status:** Verified for final source `7e54e3a` and this evidence-only docs
-commit (static recheck pending)
+**Status:** Verified for accepted baseline commit
+`9c907b71df6a934afcd2b6939388a6a43bab8b13` by independent static acceptance and
+final validation G5 (12/12); this docs-only closeout adds no source or tracked files.
 
 Recorded at release time:
 
-- working tree clean after atomic commits (`git status --short` empty);
+- accepted baseline `9c907b7` had a clean working tree, 251 tracked files,
+  source `7e54e3a` plus documentation evidence, and no generated artifacts,
+  legacy Node files, or private files;
 - `master` unchanged at `da54d070f917bb035bbe820d28f722e185883576`;
-- feature branch contains the expected diff (251 tracked files, source
-  `7e54e3a` plus docs evidence), no generated artifacts, legacy Node files, or
-  private files;
-- no push or merge performed as part of local validation.
+- no push or merge performed as part of local validation;
+- this closeout commit changes only `docs/VALIDATION.md`; the refreshed package
+  and external hash/docs-diff check follow separately, without embedding a ZIP
+  self-reference in tracked docs.
 
 ## Evidence log
 
@@ -520,4 +549,6 @@ observation; supersede it with a new entry and explain changed conditions.
 | 2026-12-24 | Gate 2 — optimized final | Independent validation on published EXE `07bc687b…a4bad` (7,495,680 bytes) | **PASS 85/85 checks across six suites plus 8 wrapper checks**: core 29, generic DB2 13, extraction safety 10, Unicode 7, MCP 19, moved EXE/PE OS-only 7; details in Gate 2 above. |
 | 2026-12-24 | Gate 3 — optimized timed benchmark | 5 repetitions; published EXE `07bc687b…a4bad`; listfile 156,791,961 bytes SHA `87da20f1…b5442`; cold `--no-daemon` vs prewarmed daemon; OS page cache warm; 5 exact queries in Gate 3 above | **PASS all targets**: cold find 123.01 `[120.74–129.42]` ms; warm find 14.80 `[14.61–16.68]`, find --verify 15.42 `[14.74–16.17]`, read 16.51 `[15.48–16.91]`, grep 23.71 `[23.37–25.68]`, db2 25.92 `[25.24–28.80]`; all status 0/stderr empty/output hashes byte-identical. Non-timed daemon/cache/raw-JSON checks 41/41 + 11/11 PASS. |
 | 2026-12-24 | Gate 4 — optimized independent review + SKILL walkthrough | Static source `7e54e3a` + CODEC `90f7b76` + IPC `f632b275` + cache `a5e3f28`; fresh SKILL-only walkthrough on EXE `07BC…` | **PASS**: static no remaining concrete P1/P2; fresh SKILL-only walkthrough PASS no blockers on SKILL SHA `7B4A0ABB…`; minor observations documented in README; runtime Gates 1–3 above. |
-| 2026-12-24 | Gate 5 — optimized docs/license/CI readiness | Docs commit `9651c92` + this evidence-only update; notices 114 Cargo + 13 Rust 1.100.1 std + native/MSVC; CI 3-OS packaging; repo scans | Docs/help/tools parity and link/private/Node scans pass; clean tree, 251 tracked files, master unchanged `da54d07`; hosted CI and Linux/macOS runtime unexecuted; final static recheck of evidence-only commit pending. |
+| 2026-12-24 | Gate 5 — optimized docs/license/CI readiness | Accepted baseline commit `9c907b7`; notices 114 Cargo + 13 Rust 1.100.1 std + native/MSVC; CI 3-OS packaging; repo scans | **PASS for accepted baseline**: docs/help/tools parity and link/private/Node scans 0 findings; clean tree, 251 tracked files, master unchanged `da54d07`; hosted CI and Linux/macOS runtime unexecuted. |
+| 2026-12-24 | Independent whole-app static acceptance (baseline `9c907b7`) | Implemented source `7e54e3a`, CODEC `90f7b76`, IPC `f632b275`, cache `a5e3f28`; 251-file accepted baseline | **READY** whole-app static/license acceptance with no remaining concrete P1/P2; reviewer source-readonly, executed no builds/tests. |
+| 2026-12-24 | Final G5 and package verification (independent validation, baseline `9c907b7`) | G5 12/12 on clean HEAD `9c907b7`; package verification 11/11; packaged EXE moved-run/PE 7/7; packaged MCP 19/19; 142 package files = 141 `SHA256SUMS` entries + manifest; 139 packaged `docs/licenses/` files byte-match baseline | **PASS**; package uses fixed EXE `07BC…`, contains no game data/dev dependency trees/private paths/legacy Node; ZIP hash stays in external sidecar, not in tracked docs. This closeout is docs-only; refreshed package hash/docs-diff check follows externally. |

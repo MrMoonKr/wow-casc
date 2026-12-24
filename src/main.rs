@@ -325,8 +325,10 @@ impl Engine {
             .and_then(|p| fs::metadata(p.join(".build.info")).ok())
             .and_then(|m| m.modified().ok())
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
+            .map(|d| d.as_nanos());
+        let Some(build_stamp) = build_stamp else {
+            return Ok(Storage::open(Path::new(root), product, Some(locale))?);
+        };
         let key = format!(
             "{}\0{product}\0{locale}\0{build_stamp}",
             canonical.display()
@@ -825,16 +827,16 @@ fn db2(v: &Value, s: &Storage) -> AnyResult<Value> {
     let path = v["path"].as_str();
     let table = db2_table_name(v["table"].as_str(), path, id).unwrap_or_default();
     let (bytes, complete) = if let Some(id) = id {
-        s.read_fdid_partial(id)?
+        s.read_fdid_cached(id, 256 * 1024 * 1024, true)?
     } else {
         let path = exact_path(path.ok_or("--path or --fdid required")?)?;
-        match s.read_path_partial(path) {
+        match s.read_path_cached(path, 256 * 1024 * 1024, true) {
             Ok(result) => result,
             Err(error) => {
                 let list = listfile(v)?;
                 let (matches, _) = search_listfile(&list, path, None, 1)?;
                 let id = matches.first().and_then(|e| e.file_data_id).ok_or(error)?;
-                s.read_fdid_partial(id)?
+                s.read_fdid_cached(id, 256 * 1024 * 1024, true)?
             }
         }
     };
@@ -990,10 +992,10 @@ fn grep(v: &Value, s: &Storage, cached: Option<&Listfile>) -> AnyResult<Value> {
             .par_iter()
             .map(|entry| {
                 let bytes = match entry.file_data_id.map_or_else(
-                    || s.read_path_bounded(&entry.path, 16 * 1024 * 1024),
-                    |id| s.read_fdid_bounded(id, 16 * 1024 * 1024),
+                    || s.read_path_cached(&entry.path, 16 * 1024 * 1024, false),
+                    |id| s.read_fdid_cached(id, 16 * 1024 * 1024, false),
                 ) {
-                    Ok(bytes) => bytes,
+                    Ok((bytes, _)) => bytes,
                     Err(_) => return (Vec::new(), 0, false, true),
                 };
                 if bytes.iter().take(512).any(|x| *x == 0) {

@@ -190,9 +190,78 @@ struct StorageInner {
     handle: Mutex<usize>,
     locale: u32,
     pub info: StorageInfo,
+    cache_id: u64,
 }
+const RAW_CACHE_BYTES: usize = 32 * 1024 * 1024;
+const RAW_CACHE_ENTRIES: usize = 1024;
+#[derive(Clone, PartialEq, Eq)]
+enum RawKey {
+    Id(u32),
+    Path(String),
+}
+#[derive(Default)]
+struct RawCache {
+    entries: std::collections::VecDeque<(u64, RawKey, Arc<[u8]>)>,
+    bytes: usize,
+}
+impl RawCache {
+    fn get(&mut self, context: u64, key: &RawKey, max: u64) -> Result<Option<Arc<[u8]>>> {
+        let Some(index) = self
+            .entries
+            .iter()
+            .position(|(id, k, _)| *id == context && k == key)
+        else {
+            return Ok(None);
+        };
+        let entry = self.entries.remove(index).expect("cache index exists");
+        if entry.2.len() as u64 > max {
+            self.entries.push_front(entry);
+            return Err(Error::Native(format!("file exceeds {max} byte read limit")));
+        }
+        let data = entry.2.clone();
+        self.entries.push_front(entry);
+        Ok(Some(data))
+    }
+    fn insert(&mut self, context: u64, key: RawKey, data: Arc<[u8]>) {
+        if data.len() > RAW_CACHE_BYTES {
+            return;
+        }
+        if let Some(i) = self
+            .entries
+            .iter()
+            .position(|(id, k, _)| *id == context && *k == key)
+        {
+            let old = self.entries.remove(i).expect("cache index exists");
+            self.bytes -= old.2.len();
+        }
+        while self.entries.len() >= RAW_CACHE_ENTRIES || self.bytes + data.len() > RAW_CACHE_BYTES {
+            let Some(old) = self.entries.pop_back() else {
+                break;
+            };
+            self.bytes -= old.2.len();
+        }
+        self.bytes += data.len();
+        self.entries.push_front((context, key, data));
+    }
+    fn remove_context(&mut self, context: u64) {
+        self.entries.retain(|(id, _, bytes)| {
+            if *id == context {
+                self.bytes -= bytes.len();
+                false
+            } else {
+                true
+            }
+        });
+    }
+}
+static RAW_CACHE: std::sync::LazyLock<Mutex<RawCache>> =
+    std::sync::LazyLock::new(|| Mutex::new(RawCache::default()));
+static NEXT_STORAGE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 impl Drop for StorageInner {
     fn drop(&mut self) {
+        if let Ok(mut cache) = RAW_CACHE.lock() {
+            cache.remove_context(self.cache_id);
+        }
         if let Ok(mut handle) = self.handle.lock()
             && !is_invalid_handle(*handle as Handle)
         {
@@ -418,6 +487,7 @@ impl Storage {
             handle: Mutex::new(handle as usize),
             locale: locale_value,
             info,
+            cache_id: NEXT_STORAGE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         })))
     }
     pub fn info(&self) -> &StorageInfo {
@@ -519,6 +589,57 @@ impl Storage {
             max_bytes.min(256 * 1024 * 1024),
         )
         .map(|v| v.0)
+    }
+    fn read_cached(
+        &self,
+        key: RawKey,
+        max_bytes: u64,
+        allow_partial: bool,
+    ) -> Result<(Arc<[u8]>, bool)> {
+        let max_bytes = max_bytes.min(256 * 1024 * 1024);
+        if let Some(data) = RAW_CACHE
+            .lock()
+            .map_err(|_| Error::Native("raw cache lock poisoned".into()))?
+            .get(self.0.cache_id, &key, max_bytes)?
+        {
+            return Ok((data, true));
+        }
+        let (data, complete) = match &key {
+            RawKey::Id(id) => self.read_open_bounded(
+                *id as usize as *const c_void,
+                OPEN_BY_FILEID,
+                allow_partial,
+                max_bytes,
+            )?,
+            RawKey::Path(path) => {
+                let path = cstring(path)?;
+                self.read_open_bounded(path.as_ptr() as *const c_void, 0, allow_partial, max_bytes)?
+            }
+        };
+        let data: Arc<[u8]> = data.into();
+        if complete {
+            RAW_CACHE
+                .lock()
+                .map_err(|_| Error::Native("raw cache lock poisoned".into()))?
+                .insert(self.0.cache_id, key, data.clone());
+        }
+        Ok((data, complete))
+    }
+    pub fn read_fdid_cached(
+        &self,
+        fdid: u32,
+        max_bytes: u64,
+        allow_partial: bool,
+    ) -> Result<(Arc<[u8]>, bool)> {
+        self.read_cached(RawKey::Id(fdid), max_bytes, allow_partial)
+    }
+    pub fn read_path_cached(
+        &self,
+        path: &str,
+        max_bytes: u64,
+        allow_partial: bool,
+    ) -> Result<(Arc<[u8]>, bool)> {
+        self.read_cached(RawKey::Path(path.to_owned()), max_bytes, allow_partial)
     }
     pub fn read_fdid_partial(&self, fdid: u32) -> Result<(Vec<u8>, bool)> {
         self.read_open(fdid as usize as *const c_void, OPEN_BY_FILEID, true)
@@ -1483,6 +1604,18 @@ mod tests {
                 assert_eq!(storage.info().code_name, product);
                 let (bytes, complete) = storage.read_fdid_partial(1349477).unwrap();
                 assert_eq!(&bytes[..4], b"WDC5");
+                let (cached_bytes, cached_complete) = storage
+                    .read_fdid_cached(1349477, 256 * 1024 * 1024, true)
+                    .unwrap();
+                assert_eq!(&*cached_bytes, bytes.as_slice());
+                assert_eq!(cached_complete, complete);
+                if !complete {
+                    assert!(
+                        storage
+                            .read_fdid_cached(1349477, 256 * 1024 * 1024, false)
+                            .is_err()
+                    );
+                }
                 if product == "wow" && locale == "enUS" {
                     let size = storage.verify_fdid(1349477).unwrap();
                     assert_eq!(storage.read_fdid_bounded(1349477, size).unwrap(), bytes);
@@ -1501,5 +1634,26 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn raw_cache_is_bounded_and_separates_contexts_and_limits() {
+        let mut cache = RawCache::default();
+        let key = RawKey::Id(42);
+        cache.insert(1, key.clone(), Arc::from(&b"abcd"[..]));
+        assert_eq!(&*cache.get(1, &key, 4).unwrap().unwrap(), b"abcd");
+        assert!(cache.get(1, &key, 3).is_err());
+        assert!(cache.get(2, &key, 4).unwrap().is_none());
+        cache.insert(2, key.clone(), Arc::from(&b"ef"[..]));
+        cache.remove_context(1);
+        assert!(cache.get(1, &key, 4).unwrap().is_none());
+        assert_eq!(&*cache.get(2, &key, 2).unwrap().unwrap(), b"ef");
+        for id in 0..RAW_CACHE_ENTRIES + 1 {
+            cache.insert(3, RawKey::Id(id as u32), Arc::from(&b"a"[..]));
+        }
+        assert!(cache.entries.len() <= RAW_CACHE_ENTRIES);
+        cache.insert(4, RawKey::Id(1), Arc::from(vec![0u8; RAW_CACHE_BYTES]));
+        assert!(cache.bytes <= RAW_CACHE_BYTES);
+        assert_eq!(cache.entries.len(), 1);
     }
 }

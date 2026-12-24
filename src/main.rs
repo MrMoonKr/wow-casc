@@ -160,6 +160,50 @@ fn main() {
         std::process::exit(1);
     }
 }
+#[derive(Default)]
+struct ResponseStatus {
+    error: Option<Value>,
+    failed: Option<Value>,
+}
+impl<'de> serde::Deserialize<'de> for ResponseStatus {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct StatusVisitor;
+        impl<'de> serde::de::Visitor<'de> for StatusVisitor {
+            type Value = ResponseStatus;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a response object")
+            }
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                mut map: M,
+            ) -> Result<Self::Value, M::Error> {
+                let mut status = ResponseStatus::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "error" => status.error = Some(map.next_value()?),
+                        "failed" => status.failed = Some(map.next_value()?),
+                        _ => {
+                            map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(status)
+            }
+        }
+        deserializer.deserialize_map(StatusVisitor)
+    }
+}
+fn raw_response_status(raw: &str) -> AnyResult<ResponseStatus> {
+    if raw.trim_start().starts_with('{') {
+        Ok(serde_json::from_str(raw)?)
+    } else {
+        let value: Value = serde_json::from_str(raw)?;
+        Ok(ResponseStatus {
+            error: value.get("error").cloned(),
+            failed: value.get("failed").cloned(),
+        })
+    }
+}
 fn run() -> AnyResult<()> {
     let cli = Cli::parse();
     let config = DaemonConfig::for_current_user("wow-casc-v2")?;
@@ -205,6 +249,27 @@ fn run() -> AnyResult<()> {
         };
         request["listfile"] = json!(resolved);
         request["listfileSource"] = json!(source);
+    }
+    if cli.json && !cli.no_daemon && !matches!(cli.command, Command::Products) {
+        let response = DaemonClient::new(
+            config
+                .with_request_timeout(Duration::from_secs(60))
+                .with_startup_timeout(Duration::from_secs(15)),
+        )
+        .request_or_start_raw(std::env::current_exe()?, ["daemon-serve"], request)?;
+        let status = raw_response_status(response.get())?;
+        if let Some(error) = status.error {
+            return Err(error
+                .as_str()
+                .unwrap_or("operation failed")
+                .to_owned()
+                .into());
+        }
+        println!("{}", response.get());
+        if status.failed.as_ref().and_then(Value::as_u64).unwrap_or(0) > 0 {
+            std::process::exit(1);
+        }
+        return Ok(());
     }
     let response = if cli.no_daemon || matches!(cli.command, Command::Products) {
         Engine::default().handle(request)?
@@ -1582,6 +1647,48 @@ mod tests {
         assert!(truncated);
         assert!(exact_path("interface/*.lua").is_err());
         assert!(exact_path("interface/test.lua").is_ok());
+    }
+
+    #[test]
+    fn raw_status_preserves_error_presence_and_failure_numbers() {
+        for raw in [
+            r#"{}"#,
+            r#"null"#,
+            r#"[1,2]"#,
+            r#"true"#,
+            r#"{"rows":[{"text":"中文"}]}"#,
+        ] {
+            let status = raw_response_status(raw).unwrap();
+            assert!(status.error.is_none());
+            assert!(status.failed.is_none());
+        }
+        for raw in [r#"{"error":null}"#, r#"{"error":7}"#, r#"{"error":"oops"}"#] {
+            assert!(raw_response_status(raw).unwrap().error.is_some());
+        }
+        assert_eq!(
+            raw_response_status(r#"{"failed":1}"#)
+                .unwrap()
+                .failed
+                .unwrap()
+                .as_u64(),
+            Some(1)
+        );
+        assert_eq!(
+            raw_response_status(r#"{"failed":-1}"#)
+                .unwrap()
+                .failed
+                .unwrap()
+                .as_u64(),
+            None
+        );
+        assert_eq!(
+            raw_response_status(r#"{"failed":1,"failed":0}"#)
+                .unwrap()
+                .failed
+                .unwrap()
+                .as_u64(),
+            Some(0)
+        );
     }
 
     #[test]

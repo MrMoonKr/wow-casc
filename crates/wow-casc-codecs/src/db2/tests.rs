@@ -116,6 +116,28 @@ fn wdc4_and_wdc5_named_arrays_common_relations_and_copies() {
 }
 
 #[test]
+fn complete_json_response_preserves_rows_metadata_and_order() {
+    let expected = json!({
+        "table": "Synthetic", "format": "WDC5", "layoutHash": "ABCD1234",
+        "locale": null, "localeMask": 1, "declaredRecords": 3,
+        "readableRecords": 3, "matchedRecords": 3, "returnedRecords": 3,
+        "incomplete": false, "warnings": [],
+        "columns": ["Name", "ID", "Score", "Flags", "Parent"],
+        "rows": [
+            {"Name":"alpha", "ID":1, "Score":-2, "Flags":[0,1,2], "Parent":99},
+            {"Name":"beta", "ID":2, "Score":5, "Flags":[10,11,12], "Parent":77},
+            {"Name":"alpha", "ID":3, "Score":-2, "Flags":[0,1,2], "Parent":99}
+        ]
+    });
+    let actual = decode(&normal(true), &[], None).unwrap();
+    assert_eq!(actual, expected);
+    assert_eq!(
+        serde_json::to_vec(&actual).unwrap(),
+        serde_json::to_vec(&expected).unwrap()
+    );
+}
+
+#[test]
 fn repeated_filters_are_and_then_limit_is_applied() {
     let b = normal(true);
     let v = decode(&b, &["Name=alpha", "Parent=99"], Some(1)).unwrap();

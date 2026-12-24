@@ -158,7 +158,7 @@ fn sparse_row(
             } else if field.count == 1 {
                 values.pop().unwrap()
             } else {
-                json!(values)
+                Value::Array(values)
             },
         );
     }
@@ -472,11 +472,12 @@ pub(super) fn decode(
         }
     }
     let incomplete = !warnings.is_empty();
-    Ok(
-        json!({ "table": options.table_name, "format": h.format, "layoutHash": format!("{:08X}", h.layout),
+    let mut decoded = json!({ "table": options.table_name, "format": h.format, "layoutHash": format!("{:08X}", h.layout),
         "locale": options.locale, "localeMask": h.locale, "declaredRecords": h.count,
         "readableRecords": readable, "matchedRecords": matched, "returnedRecords": selected.len(),
         "incomplete": incomplete, "warnings": warnings,
-        "columns": fields.iter().map(|f| &f.name).collect::<Vec<_>>(), "rows": selected }),
-    )
+        "columns": fields.iter().map(|f| &f.name).collect::<Vec<_>>() });
+    // Rows already contain JSON values. Move them without serializing every cell again.
+    decoded["rows"] = Value::Array(selected.into_iter().map(Value::Object).collect());
+    Ok(decoded)
 }

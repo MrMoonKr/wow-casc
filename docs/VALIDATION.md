@@ -8,7 +8,8 @@ observed commands, not a marketing summary.
 `07BC687B4D471FC7F151B419FAC91A58A79EA072BCCFDE3B46BD4CC1E70A4BAD`
 (7,495,680 bytes). Independent evidence at this freeze: Gate 1 **PASS**
 (71/71 offline tests, fmt/clippy/release, rebuilt Gate-1 EXE hash recorded
-separately), Gate 2 **PASS** (85/85 checks across 8 suites), Gate 3 timed
+separately), Gate 2 **PASS** (85/85 checks across six suites plus 8 wrapper
+checks), Gate 3 timed
 benchmark **all five targets met** (cold `find` 123.01 ms; warm
 `find`/`find --verify`/`read`/`grep`/`db2` 14.80/15.42/16.51/23.71/25.92 ms),
 and Gate 4 independent static plus fresh SKILL-only walkthrough PASS. Gate 5
@@ -74,7 +75,9 @@ SHA-256 is `bf3a5183c3bcb1dae6ff1bd878466b5954618b5c945c1472c073348d094f7467`
 conflated). An initial deep-scratch CMake/FTK1011 configuration failure was a
 path-length infrastructure issue resolved by a shorter scratch target without
 source or configuration changes; it was superseded by the passing run above.
-Tests ran offline and locked without live WoW storage. Hosted CI was not run.
+The 71 Cargo workspace tests ran offline and locked without live WoW storage;
+the targeted 4/4 regression harness includes live-storage extraction/safety
+checks. Hosted CI was not run.
 Process limit retained: an early development test inherited the host default
 TEMP/TMP; subsequent development and all final independent runs scoped
 TEMP/TMP and target paths to task scratch, so no recorded result above relies
@@ -82,8 +85,9 @@ on the default temp directory.
 
 ### Gate 2 — Live dual-client CASC smoke
 
-**Status:** Passed — independent validation 8/8 suites, 85/85 checks on
-published EXE `07bc687b4d471fc7f151b419fac91a58a79ea072bccfde3b46bd4cc1e70a4bad`
+**Status:** Passed — independent validation 85/85 checks across six suites plus
+8 wrapper checks on published EXE
+`07bc687b4d471fc7f151b419fac91a58a79ea072bccfde3b46bd4cc1e70a4bad`
 (size 7,495,680 bytes, unchanged before/after run)
 
 **Commands exercised:** Published release executable against real `wow` build
@@ -129,7 +133,9 @@ checks.
 - **MCP (19/19):** All 8 tools/schemas, unique handles and idempotent close,
   text/binary/truncation, find verify, grep, `zhCN` DB2, PNG extract,
   operational `isError` vs `-32602`/`-32601`/`-32600`/`-32700` distinction, and
-  parse-error recovery (exit 0) passed. No key recovery or bypass is claimed.
+  parse-error recovery (exit 0) passed. The six suite totals are
+  29+13+10+7+19+7 = 85 checks (plus 8 combined-wrapper checks), all passing.
+  No key recovery or bypass is claimed.
 
 ### Gate 3 — Matching-query benchmark
 
@@ -234,8 +240,10 @@ and fresh SKILL-only walkthrough PASS (no blockers) on delivered EXE `07BC…`
   completed the full CLI plus 8-tool MCP workflow on EXE `07BC…` with PASS and
   no blocking defects: products/builds 71586/71619, `zhCN`, environment
   fallback, text/FDID slicing, candidate/metadata/content find semantics, grep
-  variants, BLP→PNG via `blp`/`read`/`extract` with PNG CRC/IHDR/IDAT/pixel
-  checks, named `zhCN` Map DB2 and offline generic `field_N` filters/limits,
+  variants, BLP→PNG via `blp`/`read`/`extract` with PNG structure/CRC/IHDR/
+  IDAT-decode-size/filter checks and cross-flow PNG byte hash parity (the
+  independent RGBA pixel oracle belongs to Gate 2 above), named `zhCN` Map DB2
+  and offline generic `field_N` filters/limits,
   daemon reuse/status/stop/`--no-daemon`, and full MCP workflow with handle
   close and base64 hash cross-check. Minor observations are reflected in README
   (sliced-text LF normalization vs byte-exact raw hashes, unsigned Windows
@@ -509,7 +517,7 @@ observation; supersede it with a new entry and explain changed conditions.
 | 2026-12-24 | Gate 5 — docs/license/CI readiness (pre-optimization snapshot) | Final docs parity at `90adf82`; 114-crate + 13 Rust 1.100.1 std notice bundle; CI 3-OS workflow; repository scans | Docs/help/tools parity and link/private/Node scans 0 findings; LICENSE/notices/CI artifact packaging present; clean tree, 251 tracked files, master unchanged `da54d07`; hosted CI and Linux/macOS runtime not executed. |
 | 2026-12-24 | Optimized candidate freeze | Source commit `7e54e3a84cd9e6268a6bca0fef88665ec42b1dfe`; Windows release SHA-256 `07BC687B4D471FC7F151B419FAC91A58A79EA072BCCFDE3B46BD4CC1E70A4BAD` | Performance source change (bounded raw cache, indexed listfile matches, validated raw JSON forwarding); independent Gate 1–5 rerun and benchmark recorded in rows below. |
 | 2026-12-24 | Gate 1 — optimized final | Independent validation at source `7e54e3a` snapshot tree `ff82baa5…`; `cargo test --workspace --locked --offline`; fmt/clippy `-D warnings`/release; targeted regressions 4/4 | **PASS 10/10**: 71 tests passed, 0 failed, 0 ignored (root lib 10, main 8, CLI 6, codecs 25, IPC unit 17, transport 5); rebuilt Gate-1 EXE SHA-256 `bf3a5183…9467` (distinct from delivered `07BC…`). |
-| 2026-12-24 | Gate 2 — optimized final | Independent validation on published EXE `07bc687b…a4bad` (7,495,680 bytes) | **PASS 8/8 suites, 85/85 checks**: core 29, generic DB2 13, extraction safety 10, Unicode 7, MCP 19, moved EXE/PE OS-only 7; details in Gate 2 above. |
+| 2026-12-24 | Gate 2 — optimized final | Independent validation on published EXE `07bc687b…a4bad` (7,495,680 bytes) | **PASS 85/85 checks across six suites plus 8 wrapper checks**: core 29, generic DB2 13, extraction safety 10, Unicode 7, MCP 19, moved EXE/PE OS-only 7; details in Gate 2 above. |
 | 2026-12-24 | Gate 3 — optimized timed benchmark | 5 repetitions; published EXE `07bc687b…a4bad`; listfile 156,791,961 bytes SHA `87da20f1…b5442`; cold `--no-daemon` vs prewarmed daemon; OS page cache warm; 5 exact queries in Gate 3 above | **PASS all targets**: cold find 123.01 `[120.74–129.42]` ms; warm find 14.80 `[14.61–16.68]`, find --verify 15.42 `[14.74–16.17]`, read 16.51 `[15.48–16.91]`, grep 23.71 `[23.37–25.68]`, db2 25.92 `[25.24–28.80]`; all status 0/stderr empty/output hashes byte-identical. Non-timed daemon/cache/raw-JSON checks 41/41 + 11/11 PASS. |
 | 2026-12-24 | Gate 4 — optimized independent review + SKILL walkthrough | Static source `7e54e3a` + CODEC `90f7b76` + IPC `f632b275` + cache `a5e3f28`; fresh SKILL-only walkthrough on EXE `07BC…` | **PASS**: static no remaining concrete P1/P2; fresh SKILL-only walkthrough PASS no blockers on SKILL SHA `7B4A0ABB…`; minor observations documented in README; runtime Gates 1–3 above. |
 | 2026-12-24 | Gate 5 — optimized docs/license/CI readiness | Docs commit `9651c92` + this evidence-only update; notices 114 Cargo + 13 Rust 1.100.1 std + native/MSVC; CI 3-OS packaging; repo scans | Docs/help/tools parity and link/private/Node scans pass; clean tree, 251 tracked files, master unchanged `da54d07`; hosted CI and Linux/macOS runtime unexecuted; final static recheck of evidence-only commit pending. |

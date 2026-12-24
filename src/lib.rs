@@ -429,6 +429,15 @@ impl Storage {
         flags: u32,
         allow_partial: bool,
     ) -> Result<(Vec<u8>, bool)> {
+        self.read_open_bounded(name, flags, allow_partial, 256 * 1024 * 1024)
+    }
+    fn read_open_bounded(
+        &self,
+        name: *const c_void,
+        flags: u32,
+        allow_partial: bool,
+        max_bytes: u64,
+    ) -> Result<(Vec<u8>, bool)> {
         let storage = self
             .0
             .handle
@@ -454,10 +463,9 @@ impl Storage {
         if !unsafe { CascGetFileSize64(file.handle, &mut size) } {
             return Err(Error::Native("CascGetFileSize64 failed".into()));
         }
-        const MAX_READ_BYTES: u64 = 256 * 1024 * 1024;
-        if size > MAX_READ_BYTES {
+        if size > max_bytes {
             return Err(Error::Native(format!(
-                "file exceeds {MAX_READ_BYTES} byte read limit"
+                "file exceeds {max_bytes} byte read limit"
             )));
         }
         let mut out = vec![0u8; size as usize];
@@ -492,6 +500,25 @@ impl Storage {
     pub fn read_fdid(&self, fdid: u32) -> Result<Vec<u8>> {
         self.read_open(fdid as usize as *const c_void, OPEN_BY_FILEID, false)
             .map(|v| v.0)
+    }
+    pub fn read_path_bounded(&self, path: &str, max_bytes: u64) -> Result<Vec<u8>> {
+        let path = cstring(path)?;
+        self.read_open_bounded(
+            path.as_ptr() as *const c_void,
+            0,
+            false,
+            max_bytes.min(256 * 1024 * 1024),
+        )
+        .map(|v| v.0)
+    }
+    pub fn read_fdid_bounded(&self, fdid: u32, max_bytes: u64) -> Result<Vec<u8>> {
+        self.read_open_bounded(
+            fdid as usize as *const c_void,
+            OPEN_BY_FILEID,
+            false,
+            max_bytes.min(256 * 1024 * 1024),
+        )
+        .map(|v| v.0)
     }
     pub fn read_fdid_partial(&self, fdid: u32) -> Result<(Vec<u8>, bool)> {
         self.read_open(fdid as usize as *const c_void, OPEN_BY_FILEID, true)
@@ -1456,6 +1483,18 @@ mod tests {
                 assert_eq!(storage.info().code_name, product);
                 let (bytes, complete) = storage.read_fdid_partial(1349477).unwrap();
                 assert_eq!(&bytes[..4], b"WDC5");
+                if product == "wow" && locale == "enUS" {
+                    let size = storage.verify_fdid(1349477).unwrap();
+                    assert_eq!(storage.read_fdid_bounded(1349477, size).unwrap(), bytes);
+                    assert!(storage.read_fdid_bounded(1349477, size - 1).is_err());
+                    let path = "interface/tooltips/chatbubble.blp";
+                    let size = storage.verify_path(path).unwrap();
+                    assert_eq!(
+                        storage.read_path_bounded(path, size).unwrap(),
+                        storage.read_path(path).unwrap()
+                    );
+                    assert!(storage.read_path_bounded(path, size - 1).is_err());
+                }
                 eprintln!(
                     "product={product} locale={locale} build={build} bytes={} complete={complete}",
                     bytes.len()

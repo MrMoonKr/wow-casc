@@ -989,16 +989,10 @@ fn grep(v: &Value, s: &Storage, cached: Option<&Listfile>) -> AnyResult<Value> {
         let matched: Vec<(Vec<Value>, usize, bool, bool)> = batch
             .par_iter()
             .map(|entry| {
-                let size = entry
-                    .file_data_id
-                    .map_or_else(|| s.verify_path(&entry.path), |id| s.verify_fdid(id));
-                if !matches!(size, Ok(n) if n <= 16 * 1024 * 1024) {
-                    return (Vec::new(), 0, false, true);
-                }
-                let bytes = match entry
-                    .file_data_id
-                    .map_or_else(|| s.read_path(&entry.path), |id| s.read_fdid(id))
-                {
+                let bytes = match entry.file_data_id.map_or_else(
+                    || s.read_path_bounded(&entry.path, 16 * 1024 * 1024),
+                    |id| s.read_fdid_bounded(id, 16 * 1024 * 1024),
+                ) {
                     Ok(bytes) => bytes,
                     Err(_) => return (Vec::new(), 0, false, true),
                 };

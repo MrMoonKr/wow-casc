@@ -3,14 +3,15 @@
 This file records reproducible evidence for `wow-casc` v2. It is a log of
 observed commands, not a marketing summary.
 
-**Current status:** evidence is recorded below for the final combined candidate
-(source commit `172cdbf0c4206a51d4b1980741a400fed33fbc3e`, Windows release
-SHA-256 `2CDBB645D26762AEB1EF6A69F41A402DAE39B5816AF673FC3C46D36141C773CC`).
-Independent validation evidence covers offline gates, live dual-client checks, the
-matching-query benchmark, and static/SKILL review; target misses and execution
-limits are stated explicitly. Hosted CI and Linux/macOS runtime were **not**
-executed. Only fill a row from a command that actually ran against the stated
-build; leave it pending or blocked when evidence is unavailable.
+**Current status:** performance rework produced optimized source commit
+`7e54e3a84cd9e6268a6bca0fef88665ec42b1dfe` (Windows release SHA-256
+`07BC687B4D471FC7F151B419FAC91A58A79EA072BCCFDE3B46BD4CC1E70A4BAD`); its
+independent Gate 1–5 evidence and SKILL walkthrough are pending. The detailed
+Gate 1–5 sections below are retained as the **pre-optimization snapshot** for
+source `172cdbf0c4206a51d4b1980741a400fed33fbc3e` (binary `2CDB…`) and must not
+be reused as evidence for changed source. Hosted CI and Linux/macOS runtime
+were **not** executed. Only fill a row from a command that actually ran against
+the stated build; leave it pending or blocked when evidence is unavailable.
 
 ## Evidence rules
 
@@ -32,7 +33,8 @@ Observed for the final combined candidate and historical runs:
 | Field | Value |
 | --- | --- |
 | `wow-casc` version | 2.0.0 |
-| Final combined candidate | commit `172cdbf0c4206a51d4b1980741a400fed33fbc3e`; Windows release SHA-256 `2CDBB645D26762AEB1EF6A69F41A402DAE39B5816AF673FC3C46D36141C773CC` |
+| Current optimized candidate (gates pending) | commit `7e54e3a84cd9e6268a6bca0fef88665ec42b1dfe`; Windows release SHA-256 `07BC687B4D471FC7F151B419FAC91A58A79EA072BCCFDE3B46BD4CC1E70A4BAD` |
+| Pre-optimization evidence snapshot (sections below) | commit `172cdbf0c4206a51d4b1980741a400fed33fbc3e`; Windows release SHA-256 `2CDBB645D26762AEB1EF6A69F41A402DAE39B5816AF673FC3C46D36141C773CC` |
 | Rust/toolchain version | rustc 1.100.1 (`20ddd0171`, 2026-11-25), cargo 1.100.1 |
 | OS / architecture | Windows x64 locally; Linux/macOS local runtime unverified, hosted CI not run |
 | Storage fixture (`<WoW>/Data`) | Local WoW installation; products `wow` build 71586 and `wowf` build 71619 |
@@ -42,9 +44,15 @@ Observed for the final combined candidate and historical runs:
 
 ## Five mission evidence gates
 
+> **Historical snapshot notice:** the Gate 1–5 sections below record the
+> pre-optimization candidate `172cdbf` / binary `2CDB…`. Performance rework
+> changed source (`7e54e3a` / binary `07BC…`), so those results remain
+> historical until fresh independent evidence is appended for the optimized
+> candidate.
+
 ### Gate 1 — Offline unit and protocol tests
 
-**Status:** Passed — independent validation at final commit `172cdbf` (61/61 tests)
+**Status:** Passed for pre-optimization candidate `172cdbf` — independent validation at 61/61 tests
 
 **Commands:**
 
@@ -71,7 +79,7 @@ not as the final-freeze result.
 
 ### Gate 2 — Live dual-client CASC smoke
 
-**Status:** Passed — independent validation 24/24 checks at final candidate `172cdbf`
+**Status:** Passed for pre-optimization candidate `172cdbf` — independent validation 24/24 checks
 (Windows release SHA-256 `2CDBB645D26762AEB1EF6A69F41A402DAE39B5816AF673FC3C46D36141C773CC`)
 
 **Commands exercised:** Final release executable against real `wow` build
@@ -114,8 +122,8 @@ moved-executable and PE import checks. The run recorded 24 checks, 0 failures.
 
 ### Gate 3 — Matching-query benchmark
 
-**Status:** Final benchmark evidence recorded; target misses disclosed below
-(cold `find`, warm `grep`, warm `db2`)
+**Status:** Pre-optimization benchmark evidence recorded at `172cdbf`; target
+misses disclosed below (cold `find`, warm `grep`, warm `db2`)
 
 **Method:** Final Windows release executable (SHA-256
 `2CDBB645D26762AEB1EF6A69F41A402DAE39B5816AF673FC3C46D36141C773CC`), 5
@@ -193,9 +201,9 @@ query or cache state.
 
 ### Gate 4 — Independent static/dynamic review and SKILL-only fresh-agent simulation
 
-**Status:** Passed — independent static/license acceptance at docs `90adf82` /
-source `172cdbf`, fresh SKILL-only walkthrough PASS (no blockers), with runtime
-behavior independently exercised in Gates 1–3
+**Status:** Passed for pre-optimization snapshot — independent static/license
+acceptance at docs `90adf82` / source `172cdbf`, fresh SKILL-only walkthrough
+PASS (no blockers), with runtime behavior independently exercised in Gates 1–3
 
 **Observed results:**
 
@@ -212,8 +220,8 @@ behavior independently exercised in Gates 1–3
 
 ### Gate 5 — Docs, license, and CI readiness
 
-**Status:** Repository evidence complete; hosted CI and Linux/macOS runtime
-were not executed (explicit limit)
+**Status:** Repository evidence complete for pre-optimization snapshot; hosted
+CI and Linux/macOS runtime were not executed (explicit limit)
 
 **Observed results:**
 
@@ -266,8 +274,9 @@ observation; supersede it with a new entry and explain changed conditions.
 | 2026-12-24 | Engine probe mechanism clarification | Later full-size read evidence supersedes the earlier retry description | A single full-size `CascReadFile` returns success with the short local prefix (9,736/9,505 bytes) when the tail is locally unavailable. Public ordinary `read`/`verify` require complete reads and treat such payloads as errors; only DB2 explicitly permits accessible-prefix decoding and maps it to `complete:false` with a warning. |
 | 2026-12-24 | Gate 1 — offline unit/protocol tests (historical) | `cargo fetch --locked` once; `cargo test --workspace --locked --offline` at commit `b83965e` (Windows x64, Rust 1.100.1, scratch-scoped target/temp) | **PASS at b83965e**: 54 passed, 0 failed, 0 ignored (root lib 8, main 4, CLI 6, codecs 20, IPC unit 13, IPC transport 3). |
 | 2026-12-24 | Final combined candidate freeze | Commit `172cdbf0c4206a51d4b1980741a400fed33fbc3e`; Windows release SHA-256 `2CDBB645D26762AEB1EF6A69F41A402DAE39B5816AF673FC3C46D36141C773CC` | Implementation report recorded 61 workspace tests plus clippy/fmt and generic-DB2/PNG smokes; independent Gates 1–5 were pending at freeze and are superseded by entries below. |
-| 2026-12-24 | Gate 1 — offline unit/protocol tests (final) | Independent validation fresh snapshot of `172cdbf`; `cargo test --workspace --locked --offline`; workspace clippy `-D warnings`; `cargo build --release --locked --offline` | **PASS**: 61 passed, 0 failed, 0 ignored (root lib 8, main 7, CLI 6, codecs 24, IPC unit 13, IPC transport 3); clippy and release build passed. |
-| 2026-12-24 | Gate 2 — live dual-client CASC smoke (final) | Independent validation 24 CLI/MCP/safety/Unicode/PE checks against final executable and `wow` 71586 / `wowf` 71619 in `enUS`/`zhCN` | **PASS 24/24**: product/locale matrix, find/find--verify, grep 2+247 hits, BLP path/FDID hash, exact PNG RGBA, non-partial wowf rejection, named DB2 6,716 rows/0 mismatch, generic offline DB2 1,201/1,940 + 75/142 warnings, PNG extract 3 exact, raw extract unchanged, MCP 8 tools/errors/truncation, safety and Unicode parity, moved exe, OS-only PE imports. |
-| 2026-12-24 | Gate 3 — matching-query benchmark (final) | Independent validation 5 reps; final executable; listfile 156,791,961 bytes SHA-256 `87DA20F1…B5442`; cold `--no-daemon` vs prewarmed daemon; warm OS page cache | Median `[min–max]` ms: find 250.22 `[245.97–257.17]` cold / 16.72 `[16.04–17.59]` warm; find--verify 2,772.45 / 15.11; read 2,596.47 / 14.56; grep 2,861.61 / 168.24; db2 2,617.57 / 40.76. Target misses: cold find ≤200, warm grep ≤30, warm db2 ≤30; passes: warm find/find--verify/read ≤30. Outputs byte-identical; daemon cache/invalidation checks passed. |
-| 2026-12-24 | Gate 4 — independent review + SKILL-only walkthrough (final) | Static/license source-readonly acceptance at docs `90adf82` / source `172cdbf`; fresh SKILL-only walkthrough | **PASS**: static no remaining concrete P1/P2 and parity accepted; fresh SKILL-only walkthrough PASS with no blockers; runtime checks covered in Gates 1–3; hosted CI/Linux-macOS runtime not executed. |
-| 2026-12-24 | Gate 5 — docs/license/CI readiness (final) | Final docs parity at `90adf82`; 114-crate + 13 Rust 1.100.1 std notice bundle; CI 3-OS workflow; repository scans | Docs/help/tools parity and link/private/Node scans 0 findings; LICENSE/notices/CI artifact packaging present; clean tree, 251 tracked files, master unchanged `da54d07`; hosted CI and Linux/macOS runtime not executed. |
+| 2026-12-24 | Gate 1 — offline unit/protocol tests (pre-optimization snapshot) | Independent validation fresh snapshot of `172cdbf`; `cargo test --workspace --locked --offline`; workspace clippy `-D warnings`; `cargo build --release --locked --offline` | **PASS**: 61 passed, 0 failed, 0 ignored (root lib 8, main 7, CLI 6, codecs 24, IPC unit 13, IPC transport 3); clippy and release build passed. |
+| 2026-12-24 | Gate 2 — live dual-client CASC smoke (pre-optimization snapshot) | Independent validation 24 CLI/MCP/safety/Unicode/PE checks against final executable and `wow` 71586 / `wowf` 71619 in `enUS`/`zhCN` | **PASS 24/24**: product/locale matrix, find/find--verify, grep 2+247 hits, BLP path/FDID hash, exact PNG RGBA, non-partial wowf rejection, named DB2 6,716 rows/0 mismatch, generic offline DB2 1,201/1,940 + 75/142 warnings, PNG extract 3 exact, raw extract unchanged, MCP 8 tools/errors/truncation, safety and Unicode parity, moved exe, OS-only PE imports. |
+| 2026-12-24 | Gate 3 — matching-query benchmark (pre-optimization snapshot) | Independent validation 5 reps; final executable; listfile 156,791,961 bytes SHA-256 `87DA20F1…B5442`; cold `--no-daemon` vs prewarmed daemon; warm OS page cache | Median `[min–max]` ms: find 250.22 `[245.97–257.17]` cold / 16.72 `[16.04–17.59]` warm; find--verify 2,772.45 / 15.11; read 2,596.47 / 14.56; grep 2,861.61 / 168.24; db2 2,617.57 / 40.76. Target misses: cold find ≤200, warm grep ≤30, warm db2 ≤30; passes: warm find/find--verify/read ≤30. Outputs byte-identical; daemon cache/invalidation checks passed. |
+| 2026-12-24 | Gate 4 — independent review + SKILL-only walkthrough (pre-optimization snapshot) | Static/license source-readonly acceptance at docs `90adf82` / source `172cdbf`; fresh SKILL-only walkthrough | **PASS**: static no remaining concrete P1/P2 and parity accepted; fresh SKILL-only walkthrough PASS with no blockers; runtime checks covered in Gates 1–3; hosted CI/Linux-macOS runtime not executed. |
+| 2026-12-24 | Gate 5 — docs/license/CI readiness (pre-optimization snapshot) | Final docs parity at `90adf82`; 114-crate + 13 Rust 1.100.1 std notice bundle; CI 3-OS workflow; repository scans | Docs/help/tools parity and link/private/Node scans 0 findings; LICENSE/notices/CI artifact packaging present; clean tree, 251 tracked files, master unchanged `da54d07`; hosted CI and Linux/macOS runtime not executed. |
+| 2026-12-24 | Optimized candidate freeze | Source commit `7e54e3a84cd9e6268a6bca0fef88665ec42b1dfe`; Windows release SHA-256 `07BC687B4D471FC7F151B419FAC91A58A79EA072BCCFDE3B46BD4CC1E70A4BAD` | Performance source change (bounded raw cache, indexed listfile matches, validated raw JSON forwarding); independent Gate 1–5 rerun, benchmark, and fresh SKILL walkthrough pending. Developer samples are not recorded as gate results. |

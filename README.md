@@ -397,6 +397,20 @@ stdio session and does not use the CLI daemon.
 - Listfile resolution happens before daemon dispatch; cached downloads are
   validated and never silently replace a usable file with a partial result.
 
+### Complete-asset cache and freshness
+
+`grep` and `db2` may reuse a bounded in-memory cache of complete raw assets
+(LRU, up to 32 MiB / 1,024 entries globally) keyed to the held storage context;
+caller output limits are rechecked on hits, and incomplete/negative prefixes
+are never cached. Ordinary `read`/`verify` remain uncached so exact reads and
+verification do not rely on this cache.
+
+CLI/daemon freshness follows the canonical storage root, product, locale, and
+`.build.info` generation/mtime. An MCP handle keeps its storage snapshot until
+it is closed and reopened. If files are modified in place without a
+`.build.info` update, stop the daemon or reopen the MCP handle (or use
+`--no-daemon`) before relying on cached `grep`/`db2` output.
+
 ## Built-in stdio MCP server
 
 Start the built-in MCP server from the same binary:

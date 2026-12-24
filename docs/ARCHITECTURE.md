@@ -59,8 +59,14 @@ safety code. The CLI and MCP do not invoke each other.
   `community-listfile.csv` beside the storage root/current directory, or the
   cached community listfile in normal online mode; `--offline` forbids network
   fetches. DB2 DBD schemas use a bounded cache selected by `--dbd-cache-dir`,
-  with offline mode preventing network refreshes. No standalone cache command
-  is exposed.
+  with offline mode preventing network refreshes. `grep`/`db2` may reuse a
+  bounded in-memory cache of complete raw assets (LRU, 32 MiB / 1,024 entries
+  globally) keyed to the held storage context; caller limits are rechecked and
+  incomplete/negative prefixes are not cached. Ordinary `read`/`verify` remain
+  uncached. CLI freshness follows canonical root/product/locale and
+  `.build.info` generation/mtime; MCP handles retain their snapshot until
+  closed/reopened, so in-place mutations without a build-info change require a
+  daemon stop/reopen or handle reopen. No standalone cache command is exposed.
 
 ## Engine
 

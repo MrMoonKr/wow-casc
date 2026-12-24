@@ -106,7 +106,13 @@ directory.
     metadata warm between CLI calls, retains one bounded immutable parsed
     listfile snapshot across distinct queries keyed by file identity/freshness
     (invalidated when the listfile changes), and exits after 5 minutes idle.
-    `--no-daemon` bypasses it for one invocation; `wow-casc daemon status` and
+    `grep`/`db2` may also reuse a bounded cache (32 MiB / 1,024 complete assets)
+    tied to the held storage context; ordinary `read`/`verify` stay uncached.
+    CLI freshness follows `.build.info` generation/mtime; an MCP handle keeps
+    its snapshot until closed/reopened. If assets are modified in place without
+    a `.build.info` change, stop/reopen the daemon or MCP handle (or use
+    `--no-daemon`) before trusting cached `grep`/`db2` output. `--no-daemon`
+    bypasses the daemon for one invocation; `wow-casc daemon status` and
     `wow-casc daemon stop` inspect or stop it. The MCP server runs in its own
     stdio process, not through the CLI daemon.
 11. **Use MCP only when the host has no Shell** and exposes the built-in stdio

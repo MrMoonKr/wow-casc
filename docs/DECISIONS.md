@@ -330,6 +330,14 @@ standalone cache command; cache location is controlled by public inputs and
   corrupts a working offline baseline.
 - **Expose a separate cache-clearing CLI.** Rejected: unnecessary surface for
   v2; users can manage the documented cache directory and offline inputs.
+- **Cache incomplete raw prefixes or bypass fresh `read`/`verify`.** Rejected:
+  partial data would be mistaken for complete content; ordinary reads and
+  verification stay uncached. Only complete assets enter the bounded
+  `grep`/`db2` LRU (32 MiB / 1,024 entries globally), keyed to the held storage
+  context. Freshness follows CLI/daemon root/product/locale/`.build.info`
+  generation; MCP handles retain a snapshot until reopened. In-place changes
+  without a build-info update require daemon stop/reopen or handle reopen, a
+  documented freshness limit.
 
 ### Consequences
 
@@ -337,6 +345,9 @@ standalone cache command; cache location is controlled by public inputs and
 - Validation must include offline failure/success and refresh-failure fallback;
   benchmark runs using an existing listfile must not be conflated with
   first-use download cost.
+- Tests must cover complete-only admission, caller-limit rechecks, snapshot
+  reuse/freshness invalidation, and stale-snapshot behavior after in-place
+  mutation without build-info changes.
 
 ## D9: Validate with recorded command evidence and label the supplied baseline
 

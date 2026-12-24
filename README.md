@@ -68,7 +68,9 @@ cargo build --release --locked --offline
 
 The binary is written to `target/release/wow-casc` (`.exe` on Windows). Use
 `--offline` after dependencies are fetched. Live CASC commands require a local
-World of Warcraft installation; unit tests do not.
+World of Warcraft installation; unit tests do not. The Windows release
+candidate is unsigned and may lack Windows FileVersion resources; use
+`wow-casc --version` (reports `wow-casc 2.0.0`).
 
 Release artifacts and CI uploads ship the executable with `LICENSE`,
 `docs/THIRD_PARTY.md`, `docs/THIRD_PARTY_RUST.md`, and the retained
@@ -232,6 +234,9 @@ wow-casc read --storage '<WoW>/Data' --path '<texture.blp>' \
 - Binary data requires `--output` and is written as original bytes; use
   `--force` to replace an existing file.
 - `--start-line <n>` / `--end-line <n>` slice 1-based text lines inclusively.
+  Sliced JSON text normalizes line endings to LF; the full `sha256` field,
+  `--output`, and raw extraction remain byte-exact. MCP `casc_read` preserves
+  the original full text line endings.
 - `--convert png` decodes BLP2 content to PNG bytes before writing, changing
   the reported `size` and `sha256` to the PNG output.
 - `--listfile` allows path-to-FileDataID fallback when a direct path read fails.
@@ -248,8 +253,10 @@ path/FileDataID, `available`, `verification: "readable"`, and `size`, or exits
 nonzero when the content cannot be fully read. A locally incomplete file (such
 as some `wowf` payloads) is a read failure for ordinary `read`/`verify`, not a
 successful short read. Only `db2` uses an accessible-prefix decoding mode and
-reports `complete: false` with a warning. `verify` never recovers keys or
-bypasses unavailable sections.
+reports `complete: false` with a warning. Unreadable paths/FileDataIDs fail
+with a nonzero exit; the current error text may be generic (`CascLib operation
+failed: CascOpenFile failed`) without repeating the path. `verify` never
+recovers keys or bypasses unavailable sections.
 
 ### `blp`
 
@@ -313,7 +320,9 @@ wow-casc grep --storage '<WoW>/Data' \
   emitting oversized/partial rows. Output is
   `{buildNumber, count, matches: [...], truncated, skippedFiles}` with each
   match containing `path`, `line`, `text`, `context`, and `buildNumber`.
-- Binary files (NUL in the first 512 bytes) are skipped.
+- Binary files (NUL in the first 512 bytes) are skipped; unreadable/missing
+  files reached through a wildcard mask are skipped and counted in
+  `skippedFiles`.
 
 ### `db2`
 

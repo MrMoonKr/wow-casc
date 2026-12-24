@@ -1,0 +1,120 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows-x86_64
+            binary: wow-casc.exe
+            archive: zip
+          - os: ubuntu-latest
+            target: linux-x86_64
+            binary: wow-casc
+            archive: tar.gz
+          - os: macos-latest
+            target: macos-arm64
+            binary: wow-casc
+            archive: tar.gz
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
+
+      - name: Build release binary offline
+        run: cargo build --release --locked --offline
+
+      - name: Package release archive (Windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $ver = $tag.TrimStart('v')
+          $pkg = "wow-casc-$ver-${{ matrix.target }}"
+          New-Item -ItemType Directory -Force -Path $pkg | Out-Null
+          Copy-Item "target/release/${{ matrix.binary }}" "$pkg/"
+          Copy-Item "LICENSE", "README.md", "SKILL.md" "$pkg/"
+          New-Item -ItemType Directory -Force -Path "$pkg/docs" | Out-Null
+          Copy-Item "docs/THIRD_PARTY.md", "docs/THIRD_PARTY_RUST.md" "$pkg/docs/"
+          Copy-Item "docs/licenses" "$pkg/docs/licenses" -Recurse
+          Compress-Archive -Path $pkg -DestinationPath "$pkg.zip" -Force
+          $hash = (Get-FileHash "$pkg.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $pkg.zip" | Out-File -FilePath "$pkg.zip.sha256" -Encoding ascii -NoNewline
+
+      - name: Package release archive (Unix)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          PKG="wow-casc-${VER}-${{ matrix.target }}"
+          mkdir -p "${PKG}/docs"
+          cp "target/release/${{ matrix.binary }}" "${PKG}/"
+          cp LICENSE README.md SKILL.md "${PKG}/"
+          cp docs/THIRD_PARTY.md docs/THIRD_PARTY_RUST.md "${PKG}/docs/"
+          cp -r docs/licenses "${PKG}/docs/licenses"
+          tar -czf "${PKG}.tar.gz" "${PKG}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "${PKG}.tar.gz" > "${PKG}.tar.gz.sha256"
+          else
+            shasum -a 256 "${PKG}.tar.gz" > "${PKG}.tar.gz.sha256"
+          fi
+
+      - name: Upload packaged release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: |
+            wow-casc-*.zip
+            wow-casc-*.zip.sha256
+            wow-casc-*.tar.gz
+            wow-casc-*.tar.gz.sha256
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Build lightweight skill-only zip
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          mkdir -p skill-stage/wow-casc
+          cp SKILL.md skill-stage/wow-casc/SKILL.md
+          (cd skill-stage && zip -r "../artifacts/wow-casc-skill-${VER}.zip" wow-casc)
+          (cd artifacts && sha256sum "wow-casc-skill-${VER}.zip" > "wow-casc-skill-${VER}.zip.sha256")
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: artifacts/*

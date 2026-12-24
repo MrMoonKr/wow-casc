@@ -293,8 +293,8 @@ baseline; no recursive self-acceptance of the closeout commit is claimed.
   upload.
 - **Final package verification (independent 11/11, baseline `9c907b7`, fixed EXE
   `07BC…`):** package contains 142 files = 141 `SHA256SUMS` entries plus the
-  manifest, all hash-matching; 139 packaged `docs/licenses/` files byte-match
-  the final repo baseline. Packaged EXE moved-run/PE checks passed 7/7 with
+  manifest, all hash-matching; 139 packaged documentation and license files
+  byte-match the final repo baseline. Packaged EXE moved-run/PE checks passed 7/7 with
   OS-only imports, and the packaged MCP smoke passed 19/19 (8 tools and error
   recovery, exit 0). Package content contains the executable and
   docs/notices/manifest only (no game data, tests, or development dependency
@@ -551,4 +551,4 @@ observation; supersede it with a new entry and explain changed conditions.
 | 2026-12-24 | Gate 4 — optimized independent review + SKILL walkthrough | Static source `7e54e3a` + CODEC `90f7b76` + IPC `f632b275` + cache `a5e3f28`; fresh SKILL-only walkthrough on EXE `07BC…` | **PASS**: static no remaining concrete P1/P2; fresh SKILL-only walkthrough PASS no blockers on SKILL SHA `7B4A0ABB…`; minor observations documented in README; runtime Gates 1–3 above. |
 | 2026-12-24 | Gate 5 — optimized docs/license/CI readiness | Accepted baseline commit `9c907b7`; notices 114 Cargo + 13 Rust 1.100.1 std + native/MSVC; CI 3-OS packaging; repo scans | **PASS for accepted baseline**: docs/help/tools parity and link/private/Node scans 0 findings; clean tree, 251 tracked files, master unchanged `da54d07`; hosted CI and Linux/macOS runtime unexecuted. |
 | 2026-12-24 | Independent whole-app static acceptance (baseline `9c907b7`) | Implemented source `7e54e3a`, CODEC `90f7b76`, IPC `f632b275`, cache `a5e3f28`; 251-file accepted baseline | **READY** whole-app static/license acceptance with no remaining concrete P1/P2; reviewer source-readonly, executed no builds/tests. |
-| 2026-12-24 | Final G5 and package verification (independent validation, baseline `9c907b7`) | G5 12/12 on clean HEAD `9c907b7`; package verification 11/11; packaged EXE moved-run/PE 7/7; packaged MCP 19/19; 142 package files = 141 `SHA256SUMS` entries + manifest; 139 packaged `docs/licenses/` files byte-match baseline | **PASS**; package uses fixed EXE `07BC…`, contains no game data/dev dependency trees/private paths/legacy Node; ZIP hash stays in external sidecar, not in tracked docs. This closeout is docs-only; refreshed package hash/docs-diff check follows externally. |
+| 2026-12-24 | Final G5 and package verification (independent validation, baseline `9c907b7`) | G5 12/12 on clean HEAD `9c907b7`; package verification 11/11; packaged EXE moved-run/PE 7/7; packaged MCP 19/19; 142 package files = 141 `SHA256SUMS` entries + manifest; 139 packaged documentation and license files byte-match baseline | **PASS**; package uses fixed EXE `07BC…`, contains no game data/dev dependency trees/private paths/legacy Node; ZIP hash stays in external sidecar, not in tracked docs. This closeout is docs-only; refreshed package hash/docs-diff check follows externally. |

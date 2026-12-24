@@ -21,14 +21,15 @@ fn main() {
     ]);
     if target_os == "windows" {
         configure.args([
-            "-G",
-            "Visual Studio 17 2022",
             "-A",
             "x64",
             "-DCASC_UNICODE=ON",
             "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW",
             "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded",
         ]);
+    } else if target_os == "macos" {
+        // Prevent legacy vendored zlib zutil.h from redefining fdopen() to NULL on modern macOS SDKs.
+        configure.arg("-DCMAKE_C_FLAGS=-Dfdopen=fdopen");
     }
     let status = configure.status().expect("cmake configure CascLib");
     assert!(status.success(), "CascLib CMake configure failed");

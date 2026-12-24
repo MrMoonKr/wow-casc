@@ -861,9 +861,9 @@ fn db2(v: &Value, s: &Storage) -> AnyResult<Value> {
     {
         object.insert("table".into(), json!(format!("FDID_{id}")));
     }
-    Ok(
-        json!({"buildNumber":s.info().build_number,"product":s.info().product,"locale":s.info().locale,"complete":complete,"warning":if complete {None}else{Some("Local file is incomplete. Only accessible records are included.")},"data":decoded}),
-    )
+    let mut response = json!({"buildNumber":s.info().build_number,"product":s.info().product,"locale":s.info().locale,"complete":complete,"warning":if complete {None}else{Some("Local file is incomplete. Only accessible records are included.")}});
+    response["data"] = decoded;
+    Ok(response)
 }
 fn extract_output_name(relative: &str, convert: bool) -> AnyResult<String> {
     wow_casc::validate_output_relative(relative)?;

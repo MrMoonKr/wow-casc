@@ -780,9 +780,16 @@ pub struct Listfile {
     path: PathBuf,
     stamp: ListfileStamp,
     mmap: Mmap,
-    length: usize,
     chunks: Vec<(usize, usize)>,
+    matches: Mutex<std::collections::VecDeque<MatchIndex>>,
 }
+struct MatchIndex {
+    mask: String,
+    branch: Option<String>,
+    offsets: Arc<Vec<(u32, u32)>>,
+}
+const MAX_INDEX_MATCHES: usize = 131_072;
+const MAX_INDEXES: usize = 4;
 impl Listfile {
     pub fn open(path: &Path) -> Result<Self> {
         let path = fs::canonicalize(path)?;
@@ -802,6 +809,11 @@ impl Listfile {
         file.read_exact(&mut writable[..length])?;
         let mmap = writable.make_read_only()?;
         let bytes = &mmap[..length];
+        let chunk_count = rayon::current_num_threads().saturating_mul(4).clamp(1, 64);
+        let target_bytes = (bytes.len() / chunk_count).max(1);
+        let mut next_target = target_bytes;
+        let mut chunk_start = 0usize;
+        let mut chunks = Vec::with_capacity(chunk_count);
         let mut row_count = 0usize;
         let mut line_start = 0usize;
         for newline in memchr_iter(b'\n', bytes) {
@@ -815,6 +827,11 @@ impl Listfile {
                 return Err(Error::InvalidPath("listfile exceeds row limit".into()));
             }
             line_start = newline + 1;
+            if line_start >= next_target && chunk_start < line_start {
+                chunks.push((chunk_start, line_start));
+                chunk_start = line_start;
+                next_target = chunk_start.saturating_add(target_bytes);
+            }
         }
         if line_start < bytes.len() {
             if bytes.len() - line_start > MAX_LISTFILE_LINE_BYTES {
@@ -827,22 +844,6 @@ impl Listfile {
                 return Err(Error::InvalidPath("listfile exceeds row limit".into()));
             }
         }
-        let chunk_count = rayon::current_num_threads()
-            .saturating_mul(4)
-            .clamp(1, 64)
-            .min(row_count.max(1));
-        let target_bytes = (bytes.len() / chunk_count).max(1);
-        let mut next_target = target_bytes;
-        let mut chunk_start = 0usize;
-        let mut chunks = Vec::with_capacity(chunk_count);
-        for newline in memchr_iter(b'\n', bytes) {
-            let next = newline + 1;
-            if next >= next_target && chunk_start < next {
-                chunks.push((chunk_start, next));
-                chunk_start = next;
-                next_target = chunk_start.saturating_add(target_bytes);
-            }
-        }
         if chunk_start < bytes.len() {
             chunks.push((chunk_start, bytes.len()));
         }
@@ -853,8 +854,8 @@ impl Listfile {
             path,
             stamp,
             mmap,
-            length,
             chunks,
+            matches: Mutex::new(std::collections::VecDeque::new()),
         })
     }
     pub fn is_current(&self, path: &Path) -> bool {
@@ -876,22 +877,92 @@ impl Listfile {
     where
         F: FnMut(Vec<Entry>) -> bool,
     {
-        let counts: Vec<usize> = self
-            .chunks
-            .par_iter()
-            .map(|(start, end)| listfile_chunk_matches(&self.mmap, *start, *end, mask, branch, 0).0)
-            .collect();
-        let total = counts.iter().sum();
+        let cached = {
+            let mut cache = self
+                .matches
+                .lock()
+                .map_err(|_| Error::Native("listfile index lock poisoned".into()))?;
+            if let Some(position) = cache
+                .iter()
+                .position(|item| item.mask == mask && item.branch.as_deref() == branch)
+            {
+                let item = cache.remove(position).expect("index position exists");
+                let offsets = item.offsets.clone();
+                cache.push_front(item);
+                Some(offsets)
+            } else {
+                None
+            }
+        };
+        let (counts, total, offsets) = if let Some(offsets) = cached {
+            (Vec::new(), offsets.len(), Some(offsets))
+        } else {
+            let counts: Vec<usize> = self
+                .chunks
+                .par_iter()
+                .map(|(start, end)| {
+                    listfile_chunk_matches(&self.mmap, *start, *end, mask, branch, 0).0
+                })
+                .collect();
+            let total: usize = counts.iter().sum();
+            let offsets = if total <= MAX_INDEX_MATCHES {
+                let parts: Vec<Vec<(u32, u32)>> = self
+                    .chunks
+                    .par_iter()
+                    .zip(counts.par_iter())
+                    .map(|((start, end), count)| {
+                        let mut found = Vec::with_capacity(*count);
+                        if *count == 0 {
+                            return found;
+                        }
+                        let mut position = *start;
+                        for newline in memchr_iter(b'\n', &self.mmap[*start..*end]) {
+                            let stop = *start + newline;
+                            if let Some((_, path)) = parse_listfile_row(&self.mmap[position..stop])
+                                && wildcard_match(mask, path)
+                                && branch_match(path, branch)
+                            {
+                                found.push((position as u32, stop as u32));
+                            }
+                            position = stop + 1;
+                        }
+                        if position < *end
+                            && let Some((_, path)) = parse_listfile_row(&self.mmap[position..*end])
+                            && wildcard_match(mask, path)
+                            && branch_match(path, branch)
+                        {
+                            found.push((position as u32, *end as u32));
+                        }
+                        found
+                    })
+                    .collect();
+                let offsets = Arc::new(parts.into_iter().flatten().collect::<Vec<_>>());
+                let mut cache = self
+                    .matches
+                    .lock()
+                    .map_err(|_| Error::Native("listfile index lock poisoned".into()))?;
+                if cache.len() >= MAX_INDEXES {
+                    cache.pop_back();
+                }
+                cache.push_front(MatchIndex {
+                    mask: mask.to_owned(),
+                    branch: branch.map(str::to_owned),
+                    offsets: offsets.clone(),
+                });
+                Some(offsets)
+            } else {
+                None
+            };
+            (counts, total, offsets)
+        };
         let mut batch = Vec::with_capacity(8);
         let mut deliver = true;
-        for line in self.mmap[..self.length].split(|byte| *byte == b'\n') {
-            if !deliver {
-                break;
-            }
-            if let Some((id, path)) = parse_listfile_row(line)
-                && wildcard_match(mask, path)
-                && branch_match(path, branch)
-            {
+        if let Some(offsets) = offsets {
+            for &(start, end) in offsets.iter() {
+                let Some((id, path)) = parse_listfile_row(&self.mmap[start as usize..end as usize])
+                else {
+                    continue;
+                };
                 batch.push(Entry {
                     path: path.to_owned(),
                     file_data_id: Some(id),
@@ -901,8 +972,39 @@ impl Listfile {
                     source: "listfile",
                     verification: None,
                 });
-                if batch.len() == 8 {
-                    deliver = visitor(std::mem::replace(&mut batch, Vec::with_capacity(8)));
+                if batch.len() == 8
+                    && !visitor(std::mem::replace(&mut batch, Vec::with_capacity(8)))
+                {
+                    deliver = false;
+                    break;
+                }
+            }
+        } else {
+            'chunks: for ((start, end), count) in self.chunks.iter().zip(&counts) {
+                if *count == 0 {
+                    continue;
+                }
+                for line in self.mmap[*start..*end].split(|byte| *byte == b'\n') {
+                    if let Some((id, path)) = parse_listfile_row(line)
+                        && wildcard_match(mask, path)
+                        && branch_match(path, branch)
+                    {
+                        batch.push(Entry {
+                            path: path.to_owned(),
+                            file_data_id: Some(id),
+                            size: None,
+                            available: None,
+                            locale_flags: None,
+                            source: "listfile",
+                            verification: None,
+                        });
+                        if batch.len() == 8
+                            && !visitor(std::mem::replace(&mut batch, Vec::with_capacity(8)))
+                        {
+                            deliver = false;
+                            break 'chunks;
+                        }
+                    }
                 }
             }
         }
@@ -1210,6 +1312,57 @@ mod tests {
         assert_eq!(total, 30);
         assert_eq!(selected, [10, 11]);
         assert!(largest_batch <= 8);
+    }
+
+    #[test]
+    fn bounded_match_indexes_preserve_order_count_and_broad_fallback() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("list.csv");
+        let rows: String = (0..=MAX_INDEX_MATCHES)
+            .map(|id| format!("{id};dir/file{id}.lua\n"))
+            .collect();
+        fs::write(&path, rows).unwrap();
+        let list = Listfile::open(&path).unwrap();
+        let mut first = Vec::new();
+        let total = list
+            .visit_batches("dir/file12*.lua", None, |batch| {
+                first.extend(batch.into_iter().map(|entry| entry.file_data_id.unwrap()));
+                first.len() < 8
+            })
+            .unwrap();
+        assert!(total > first.len());
+        let mut second = Vec::new();
+        let cached_total = list
+            .visit_batches("dir/file12*.lua", None, |batch| {
+                second.extend(batch.into_iter().map(|entry| entry.file_data_id.unwrap()));
+                second.len() < 8
+            })
+            .unwrap();
+        assert_eq!(total, cached_total);
+        assert_eq!(first, second);
+        assert_eq!(list.matches.lock().unwrap().len(), 1);
+        for mask in ["*1.lua", "*2.lua", "*3.lua", "*4.lua", "*5.lua"] {
+            list.visit_batches(mask, None, |_| false).unwrap();
+        }
+        assert_eq!(list.matches.lock().unwrap().len(), MAX_INDEXES);
+        let mut broad = Vec::new();
+        let count = list
+            .visit_batches("*.lua", None, |batch| {
+                broad.extend(batch.into_iter().map(|entry| entry.file_data_id.unwrap()));
+                false
+            })
+            .unwrap();
+        assert_eq!(count, MAX_INDEX_MATCHES + 1);
+        assert_eq!(broad, (0..8).collect::<Vec<_>>());
+        assert_eq!(list.matches.lock().unwrap().len(), MAX_INDEXES);
+        assert!(
+            !list
+                .matches
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|entry| entry.mask == "*.lua")
+        );
     }
 
     #[cfg(windows)]

@@ -366,7 +366,8 @@ pub(super) fn decode(
                 } else {
                     raw_value(record, descriptor, id)?
                 };
-                let mut values = Vec::with_capacity(count);
+                let mut values = Vec::with_capacity(if count > 1 { count } else { 0 });
+                let mut scalar = Value::Null;
                 for element in 0..count {
                     let value = if descriptor.kind == 4 {
                         if descriptor.array != count {
@@ -405,12 +406,16 @@ pub(super) fn decode(
                     } else {
                         number(value, width, descriptor.kind == 5, field)
                     };
-                    values.push(value);
+                    if count == 1 {
+                        scalar = value;
+                    } else {
+                        values.push(value);
+                    }
                 }
                 row.insert(
                     field.name.clone(),
                     if count == 1 {
-                        values.pop().unwrap()
+                        scalar
                     } else {
                         Value::Array(values)
                     },

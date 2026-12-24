@@ -17,8 +17,8 @@ use std::{
 };
 
 use endpoint::Endpoint;
-use protocol::{ControlRequest, RequestEnvelope, ResponseEnvelope};
-use serde_json::Value;
+use protocol::{ControlRequest, RawResponseEnvelope, RequestEnvelope, ResponseEnvelope};
+use serde_json::{Value, value::RawValue};
 use thiserror::Error;
 
 pub use protocol::PROTOCOL_VERSION;
@@ -139,11 +139,37 @@ impl DaemonClient {
         self.request_until(request, deadline_after(self.config.request_timeout)?)
     }
 
+    /// Send one JSON value and return the response payload as owned raw JSON.
+    ///
+    /// Envelope validation, remote errors, deadlines, framing and retry policy
+    /// are identical to [`DaemonClient::request`]. The returned value borrows
+    /// nothing from the client or the transport buffer.
+    pub fn request_raw(&self, request: Value) -> Result<Box<RawValue>, IpcError> {
+        self.request_raw_until(request, deadline_after(self.config.request_timeout)?)
+    }
+
     fn request_until(&self, request: Value, deadline: Instant) -> Result<Value, IpcError> {
+        let response = self.exchange_request_until(request, deadline)?;
+        ResponseEnvelope::decode(&response)?.into_result()
+    }
+
+    fn request_raw_until(
+        &self,
+        request: Value,
+        deadline: Instant,
+    ) -> Result<Box<RawValue>, IpcError> {
+        let response = self.exchange_request_until(request, deadline)?;
+        RawResponseEnvelope::decode(&response)?.into_result()
+    }
+
+    fn exchange_request_until(
+        &self,
+        request: Value,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, IpcError> {
         let body = serde_json::to_vec(&RequestEnvelope::request(request))
             .map_err(|e| IpcError::Protocol(e.to_string()))?;
-        let response = self.exchange_until(&body, deadline)?;
-        ResponseEnvelope::decode(&response)?.into_result()
+        self.exchange_until(&body, deadline)
     }
 
     /// Query only this user's deterministic daemon endpoint.
@@ -204,14 +230,49 @@ impl DaemonClient {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
+        self.request_or_start_with(executable, launch_args, request, |request, deadline| {
+            self.request_until(request, deadline)
+        })
+    }
+
+    /// Send a request with on-demand startup, returning the response payload as
+    /// owned raw JSON. Startup, retry, deadline and no-replay behavior match
+    /// [`DaemonClient::request_or_start`].
+    pub fn request_or_start_raw<I, S>(
+        &self,
+        executable: impl AsRef<Path>,
+        launch_args: I,
+        request: Value,
+    ) -> Result<Box<RawValue>, IpcError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        self.request_or_start_with(executable, launch_args, request, |request, deadline| {
+            self.request_raw_until(request, deadline)
+        })
+    }
+
+    fn request_or_start_with<I, S, T, F>(
+        &self,
+        executable: impl AsRef<Path>,
+        launch_args: I,
+        request: Value,
+        mut send: F,
+    ) -> Result<T, IpcError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+        F: FnMut(Value, Instant) -> Result<T, IpcError>,
+    {
         let deadline = deadline_after(self.config.startup_timeout)?;
-        let attempt = || {
+        let mut attempt = || {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err(IpcError::StartupTimeout);
             }
             let request_deadline = deadline.min(deadline_after(self.config.request_timeout)?);
-            match self.request_until(request.clone(), request_deadline) {
+            match send(request.clone(), request_deadline) {
                 Err(IpcError::DeadlineExceeded) if request_deadline == deadline => {
                     Err(IpcError::StartupTimeout)
                 }

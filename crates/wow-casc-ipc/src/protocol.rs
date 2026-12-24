@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
 
 pub const PROTOCOL_VERSION: u16 = 2;
 const MAGIC: &str = "WOWCASC-IPC";
@@ -9,6 +9,42 @@ fn present_value<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Value>, D::Error> {
     Value::deserialize(deserializer).map(Some)
+}
+
+// Keep the exact JSON text of a present payload, including an explicit null.
+fn present_raw<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Box<RawValue>>, D::Error> {
+    Box::<RawValue>::deserialize(deserializer).map(Some)
+}
+
+fn validate_response_header(magic: &str, version: u16) -> Result<(), crate::IpcError> {
+    if magic != MAGIC {
+        return Err(crate::IpcError::Protocol("bad response magic".into()));
+    }
+    if version != PROTOCOL_VERSION {
+        return Err(crate::IpcError::Protocol(
+            "unsupported response version".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn response_payload<T>(
+    ok: bool,
+    result: Option<T>,
+    error: Option<RemoteError>,
+) -> Result<T, crate::IpcError> {
+    if ok {
+        result.ok_or_else(|| crate::IpcError::Protocol("success response omitted result".into()))
+    } else {
+        let error = error
+            .ok_or_else(|| crate::IpcError::Protocol("error response omitted error".into()))?;
+        Err(crate::IpcError::Remote {
+            code: error.code,
+            message: error.message,
+        })
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -154,29 +190,37 @@ impl ResponseEnvelope {
     pub fn decode(bytes: &[u8]) -> Result<Self, crate::IpcError> {
         let response: Self = serde_json::from_slice(bytes)
             .map_err(|e| crate::IpcError::Protocol(format!("invalid response JSON: {e}")))?;
-        if response.magic != MAGIC {
-            return Err(crate::IpcError::Protocol("bad response magic".into()));
-        }
-        if response.version != PROTOCOL_VERSION {
-            return Err(crate::IpcError::Protocol(
-                "unsupported response version".into(),
-            ));
-        }
+        validate_response_header(&response.magic, response.version)?;
         Ok(response)
     }
 
     pub fn into_result(self) -> Result<Value, crate::IpcError> {
-        if self.ok {
-            self.result
-                .ok_or_else(|| crate::IpcError::Protocol("success response omitted result".into()))
-        } else {
-            let error = self
-                .error
-                .ok_or_else(|| crate::IpcError::Protocol("error response omitted error".into()))?;
-            Err(crate::IpcError::Remote {
-                code: error.code,
-                message: error.message,
-            })
-        }
+        response_payload(self.ok, self.result, self.error)
+    }
+}
+
+/// Response envelope that retains the exact result JSON instead of parsing it
+/// into a `Value`. It performs the same validation as `ResponseEnvelope`.
+#[derive(Debug, Deserialize)]
+pub struct RawResponseEnvelope {
+    magic: String,
+    version: u16,
+    ok: bool,
+    #[serde(default, deserialize_with = "present_raw")]
+    result: Option<Box<RawValue>>,
+    #[serde(default)]
+    error: Option<RemoteError>,
+}
+
+impl RawResponseEnvelope {
+    pub fn decode(bytes: &[u8]) -> Result<Self, crate::IpcError> {
+        let response: Self = serde_json::from_slice(bytes)
+            .map_err(|e| crate::IpcError::Protocol(format!("invalid response JSON: {e}")))?;
+        validate_response_header(&response.magic, response.version)?;
+        Ok(response)
+    }
+
+    pub fn into_result(self) -> Result<Box<RawValue>, crate::IpcError> {
+        response_payload(self.ok, self.result, self.error)
     }
 }

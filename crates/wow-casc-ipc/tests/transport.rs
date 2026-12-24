@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use serde_json::json;
+use serde_json::{Value, json};
 use wow_casc_ipc::{DaemonClient, DaemonConfig};
 
 #[test]
@@ -80,6 +80,83 @@ fn startup_budget_covers_exchange_after_new_daemon_launch() {
     let client = DaemonClient::new(config);
     let started = Instant::now();
     let result = client.request_or_start(
+        env!("CARGO_BIN_EXE_ipc-test-daemon"),
+        [
+            "--namespace",
+            &namespace,
+            "--idle-ms",
+            "3000",
+            "--handler-ms",
+            "400",
+        ],
+        json!(null),
+    );
+    assert!(
+        matches!(result, Err(IpcError::StartupTimeout)),
+        "{result:?}"
+    );
+    assert!(started.elapsed() < Duration::from_millis(350));
+    // The timed-out handler is allowed to finish. Stop it after that bounded work.
+    thread::sleep(Duration::from_millis(500));
+    if client.status().unwrap().running {
+        client.stop().unwrap();
+    }
+}
+
+#[test]
+fn raw_and_value_requests_share_an_autostarted_fixture_daemon() {
+    let namespace = format!("ipc-raw-autostart-{}-{}", std::process::id(), unique_id());
+    let config = DaemonConfig::for_current_user(namespace.clone())
+        .unwrap()
+        .with_request_timeout(Duration::from_secs(2))
+        .with_startup_timeout(Duration::from_secs(5));
+    let client = DaemonClient::new(config.clone());
+    let args = ["--namespace", &namespace, "--idle-ms", "3000"];
+    let request = json!({
+        "__fixture_identity": true,
+        "float": 1.5,
+        "null": null,
+        "unicode": "中文😀",
+    });
+    let raw = client
+        .request_or_start_raw(env!("CARGO_BIN_EXE_ipc-test-daemon"), args, request.clone())
+        .unwrap();
+    let raw_value: Value = serde_json::from_str(raw.get()).unwrap();
+    assert_eq!(raw.get(), serde_json::to_string(&raw_value).unwrap());
+    let pid = raw_value["pid"].as_u64().unwrap();
+    assert_eq!(raw_value["calls"], 1);
+
+    let value = client.request(request.clone()).unwrap();
+    assert_eq!(value["pid"].as_u64(), Some(pid));
+    assert_eq!(value["calls"], 2);
+
+    let raw_again = client.request_raw(request).unwrap();
+    let raw_again_value: Value = serde_json::from_str(raw_again.get()).unwrap();
+    assert_eq!(
+        raw_again.get(),
+        serde_json::to_string(&raw_again_value).unwrap()
+    );
+    assert_eq!(raw_again_value["pid"].as_u64(), Some(pid));
+    assert_eq!(raw_again_value["calls"], 3);
+    assert!(client.stop().unwrap());
+}
+
+#[test]
+fn raw_startup_budget_covers_exchange_after_new_daemon_launch() {
+    use std::time::Instant;
+    use wow_casc_ipc::IpcError;
+    let namespace = format!(
+        "ipc-raw-start-budget-{}-{}",
+        std::process::id(),
+        unique_id()
+    );
+    let config = DaemonConfig::for_current_user(namespace.clone())
+        .unwrap()
+        .with_request_timeout(Duration::from_secs(2))
+        .with_startup_timeout(Duration::from_millis(150));
+    let client = DaemonClient::new(config);
+    let started = Instant::now();
+    let result = client.request_or_start_raw(
         env!("CARGO_BIN_EXE_ipc-test-daemon"),
         [
             "--namespace",
